@@ -1,0 +1,802 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1b0f3d">
+<title>Splat Tag</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@700;800;900&display=swap">
+<style>
+/* Layout: full-screen camera with a canvas of effects on top; HUD pinned to the edges; menus are cards over a dim veil. */
+:root {
+  --night: #1b0f3d;
+  --ink: #1d1340;
+  --paper: #fff8ea;
+  --lime: #7ae243;
+  --orange: #ff8a1f;
+  --pink: #ff3d8b;
+  --sky: #4cc2ff;
+  --veil: rgba(20, 10, 48, .62);
+  --display: "Lilita One", "Arial Rounded MT Bold", "Trebuchet MS", sans-serif;
+  --body: "Nunito", "Avenir Next", system-ui, sans-serif;
+  color-scheme: dark;
+}
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; background: var(--night); color: #fff; font-family: var(--body); overflow: hidden;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+#stage { position: fixed; inset: 0; touch-action: none; }
+#cam, #still, #fx { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+#cam, #still { background: #000; }
+
+/* HUD */
+#hud { position: fixed; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 0; display: flex;
+  justify-content: space-between; align-items: flex-start; gap: 8px; pointer-events: none; }
+.score { background: rgba(20, 10, 48, .72); border-radius: 18px; padding: 8px 14px; min-width: 92px; text-align: center; }
+.score .who { font: 800 13px/1.1 var(--body); opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 130px; }
+.score .pts { font: 40px/1 var(--display); font-variant-numeric: tabular-nums; }
+#myScore .pts { color: var(--lime); }
+#theirScore .pts { color: var(--orange); }
+#clock { background: rgba(20, 10, 48, .72); border-radius: 999px; padding: 10px 16px; font: 26px/1 var(--display); font-variant-numeric: tabular-nums; margin-top: 8px; }
+#fire { position: fixed; right: calc(env(safe-area-inset-right, 0px) + 18px); bottom: calc(env(safe-area-inset-bottom, 0px) + 22px);
+  width: 104px; height: 104px; border-radius: 50%; border: 5px solid rgba(255, 255, 255, .85); background: var(--pink); color: #fff;
+  font: 26px/1 var(--display); letter-spacing: .03em; box-shadow: 0 6px 0 rgba(0, 0, 0, .35); touch-action: none; }
+#fire:active, #fire.down { transform: translateY(4px); box-shadow: 0 2px 0 rgba(0, 0, 0, .35); }
+#blasterTag { position: fixed; left: calc(env(safe-area-inset-left, 0px) + 16px); bottom: calc(env(safe-area-inset-bottom, 0px) + 30px);
+  background: rgba(20, 10, 48, .72); border-radius: 999px; padding: 10px 16px; font: 800 15px/1 var(--body); pointer-events: none; }
+#toast { position: fixed; left: 50%; top: 62%; transform: translate(-50%, -50%); text-align: center; font: 30px/1.05 var(--display);
+  -webkit-text-stroke: 5px rgba(20, 10, 48, .85); paint-order: stroke fill; text-shadow: 0 3px 0 rgba(0, 0, 0, .4);
+  pointer-events: none; width: 90%; }
+#status { position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 92px); transform: translateX(-50%);
+  background: rgba(20, 10, 48, .72); border-radius: 999px; padding: 7px 14px; font: 800 13px/1.2 var(--body); pointer-events: none; white-space: nowrap; }
+
+/* menus */
+.screen { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; overflow-y: auto;
+  background: radial-gradient(120% 80% at 50% 0%, #3b1f86 0%, var(--night) 60%); }
+.screen.over { background: var(--veil); }
+.card { width: 100%; max-width: 420px; box-sizing: border-box; background: var(--paper); color: var(--ink); border-radius: 28px;
+  padding: 24px 20px 22px; text-align: center; box-shadow: 0 10px 0 rgba(0, 0, 0, .3); }
+h1, h2 { font-family: var(--display); font-weight: 400; margin: 0; line-height: 1; text-wrap: balance; }
+h1 { font-size: clamp(46px, 14vw, 64px); color: var(--pink); }
+h1 span { color: var(--lime); -webkit-text-stroke: 2px var(--ink); }
+h2 { font-size: 34px; }
+.card p { font-size: 16px; line-height: 1.4; margin: 10px auto 0; max-width: 32ch; }
+label.lbl { display: block; text-align: left; font: 900 12px/1 var(--body); letter-spacing: .08em; text-transform: uppercase; margin: 18px 0 8px; opacity: .7; }
+input[type=text] { width: 100%; box-sizing: border-box; font: 800 20px/1 var(--body); padding: 14px 16px; border-radius: 16px;
+  border: 3px solid rgba(29, 19, 64, .2); background: #fff; color: var(--ink); text-align: center; }
+input.code { font: 40px/1 var(--display); letter-spacing: .25em; text-transform: uppercase; }
+.blasters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.blaster { border: 3px solid rgba(29, 19, 64, .15); background: #fff; border-radius: 18px; padding: 10px 4px 8px; cursor: pointer;
+  font: 800 13px/1.15 var(--body); color: var(--ink); }
+.blaster .ico { display: block; font-size: 34px; line-height: 1.1; }
+.blaster.on { border-color: var(--pink); background: #ffe6f0; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 18px; }
+.btn { font: 22px/1 var(--display); letter-spacing: .02em; padding: 15px 22px; border-radius: 999px; border: 0; background: var(--pink); color: #fff;
+  box-shadow: 0 5px 0 #a8124f; cursor: pointer; }
+.btn.alt { background: var(--sky); box-shadow: 0 5px 0 #1d7cb0; }
+.btn.ghost { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 3px rgba(29, 19, 64, .25); }
+.btn:active { transform: translateY(3px); box-shadow: 0 2px 0 rgba(0, 0, 0, .3); }
+.btn:disabled { opacity: .45; }
+.btn:focus-visible, .blaster:focus-visible, input:focus-visible { outline: 3px solid var(--sky); outline-offset: 2px; }
+.check { display: flex; gap: 10px; align-items: center; justify-content: center; margin-top: 14px; font: 800 15px/1.2 var(--body); }
+.check input { width: 22px; height: 22px; accent-color: var(--pink); }
+.bigcode { font: 64px/1 var(--display); letter-spacing: .14em; color: var(--pink); margin: 6px 0 2px; }
+.players { display: flex; gap: 10px; justify-content: center; align-items: center; margin-top: 14px; font: 900 18px/1.2 var(--body); }
+.players .vs { font: 24px/1 var(--display); color: var(--pink); }
+.rules { text-align: left; font-size: 15px; line-height: 1.5; margin: 14px 0 0; padding-left: 20px; }
+.small { font-size: 13px !important; opacity: .7; }
+.err { color: #c8102e; font-weight: 900; }
+#countdown { position: fixed; inset: 0; display: grid; place-items: center; font: 160px/1 var(--display); color: #fff;
+  text-shadow: 0 8px 0 rgba(0, 0, 0, .4); pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .btn:active { transform: none; } }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <video id="cam" playsinline muted autoplay></video>
+  <img id="still" alt="" hidden>
+  <canvas id="fx"></canvas>
+</div>
+
+<div id="hud" hidden>
+  <div class="score" id="myScore"><div class="who" id="myName">You</div><div class="pts">0</div></div>
+  <div id="clock">2:00</div>
+  <div class="score" id="theirScore"><div class="who" id="theirName">Them</div><div class="pts">0</div></div>
+</div>
+<div id="status" hidden></div>
+<div id="blasterTag" hidden></div>
+<button id="fire" hidden aria-label="Fire">FIRE</button>
+<div id="toast"></div>
+<div id="countdown" hidden></div>
+
+<!-- home -->
+<div class="screen" id="home">
+  <div class="card">
+    <h1>SPLAT <span>TAG</span></h1>
+    <p>Sneak around the house and splat each other through the camera. Body only, never the face!</p>
+    <label class="lbl" for="nameIn">Your name</label>
+    <input type="text" id="nameIn" maxlength="14" placeholder="Brixter" autocomplete="off">
+    <label class="lbl">Pick your blaster</label>
+    <div class="blasters" id="blasters">
+      <button class="blaster on" data-b="dart"><span class="ico">🎯</span>Foam darts</button>
+      <button class="blaster" data-b="slime"><span class="ico">🟢</span>Slime</button>
+      <button class="blaster" data-b="balloon"><span class="ico">💧</span>Water balloons</button>
+    </div>
+    <label class="check"><input type="checkbox" id="bigZone"> Bigger hit zone (easier, great for kids)</label>
+    <div class="row">
+      <button class="btn" id="hostBtn">Start a game</button>
+      <button class="btn alt" id="joinBtn">Join a game</button>
+    </div>
+    <div class="row" style="margin-top:12px"><button class="btn ghost" id="soloBtn">Practice on my own</button></div>
+    <p class="small">Walk, don't run. Play in a bright room and stay in your play zone.</p>
+  </div>
+</div>
+
+<!-- join -->
+<div class="screen" id="joinScreen" hidden>
+  <div class="card">
+    <h2>Join a game</h2>
+    <p>Type the code on the other player's screen.</p>
+    <input type="text" id="codeIn" class="code" maxlength="4" autocomplete="off" autocapitalize="characters" placeholder="CODE">
+    <p class="err" id="joinErr" hidden></p>
+    <div class="row">
+      <button class="btn alt" id="joinGo">Join</button>
+      <button class="btn ghost" id="joinBack">Back</button>
+    </div>
+  </div>
+</div>
+
+<!-- lobby -->
+<div class="screen over" id="lobby" hidden>
+  <div class="card">
+    <h2 id="lobbyTitle">Your game code</h2>
+    <div class="bigcode" id="lobbyCode">....</div>
+    <p id="lobbyMsg">Waiting for player 2 to join…</p>
+    <div class="players" id="lobbyPlayers" hidden><span id="lp1"></span><span class="vs">VS</span><span id="lp2"></span></div>
+    <ul class="rules">
+      <li>Tap <b>FIRE</b> (or anywhere) to blast.</li>
+      <li>Hits count on the <b>body</b>. Faces don't count!</li>
+      <li>Get splatted and you're safe for 3 seconds. Run and hide!</li>
+      <li>First to <b>10 splats</b>, or most in <b>2 minutes</b>, wins.</li>
+    </ul>
+    <p class="small" id="camMsg">Starting the camera…</p>
+    <div class="row">
+      <button class="btn" id="startBtn" hidden disabled>Start!</button>
+      <button class="btn ghost" id="lobbyBack">Leave</button>
+    </div>
+  </div>
+</div>
+
+<!-- end -->
+<div class="screen over" id="endScreen" hidden>
+  <div class="card">
+    <h2 id="endTitle">You win!</h2>
+    <p id="endScore"></p>
+    <div class="row">
+      <button class="btn" id="againBtn">Play again</button>
+      <button class="btn ghost" id="endHome">Home</button>
+    </div>
+    <p class="small" id="againMsg" hidden>Waiting for the other player to start…</p>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script type="module">
+import { PoseLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const PEER_PREFIX = "splattag-v1-";
+const WIN_SCORE = 10, ROUND_SECS = 120, SHOT_GAP = 550, SAFE_MS = 3000, SLIMED_MS = 1600, FLIGHT_MS = 170;
+const BLASTERS = {
+  dart:    { name: "Foam darts",     emoji: "🎯", color: "#ff8a1f" },
+  slime:   { name: "Slime",          emoji: "🟢", color: "#7ae243" },
+  balloon: { name: "Water balloons", emoji: "💧", color: "#4cc2ff" },
+};
+const params = new URLSearchParams(location.search);
+const TEST_IMAGE = params.get("test");          // dev only: use a still image instead of the camera
+
+const $ = (id) => document.getElementById(id);
+const cam = $("cam"), still = $("still"), fx = $("fx"), ctx = fx.getContext("2d");
+
+const S = {
+  name: "", blaster: "dart", bigZone: false,
+  mode: null, peer: null, conn: null, code: "",
+  opp: { name: "Player 2", blaster: "dart" },
+  my: 0, their: 0, playing: false, endAt: 0,
+  safeUntil: 0, slimedUntil: 0, lastShot: 0, shotId: 0,
+  camReady: false, rematchWanted: false,
+};
+
+// ---------------------------------------------------------------- remembered settings
+try {
+  const saved = JSON.parse(localStorage.getItem("splattag") || "{}");
+  if (saved.name) $("nameIn").value = saved.name;
+  if (saved.blaster && BLASTERS[saved.blaster]) S.blaster = saved.blaster;
+  if (saved.bigZone) $("bigZone").checked = true;
+} catch (e) {}
+function remember() {
+  try { localStorage.setItem("splattag", JSON.stringify({ name: S.name, blaster: S.blaster, bigZone: S.bigZone })); } catch (e) {}
+}
+document.querySelectorAll(".blaster").forEach((b) => {
+  b.classList.toggle("on", b.dataset.b === S.blaster);
+  b.addEventListener("click", () => {
+    S.blaster = b.dataset.b;
+    document.querySelectorAll(".blaster").forEach((x) => x.classList.toggle("on", x === b));
+    sfx.fire(S.blaster);
+  });
+});
+
+// ---------------------------------------------------------------- screens
+const screens = ["home", "joinScreen", "lobby", "endScreen"];
+function show(id) { screens.forEach((s) => ($(s).hidden = s !== id)); }
+function inGameUI(on) { ["hud", "fire", "blasterTag"].forEach((id) => ($(id).hidden = !on)); }
+let toastTimer = 0;
+function toast(text, color = "#fff", ms = 1100) {
+  const t = $("toast");
+  t.textContent = text; t.style.color = color; t.style.opacity = 1;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.style.opacity = 0), ms);
+}
+let statusTimer = 0;
+function status(text, ms = 2500) {
+  const s = $("status");
+  s.textContent = text; s.hidden = false;
+  clearTimeout(statusTimer);
+  if (ms) statusTimer = setTimeout(() => (s.hidden = true), ms);
+}
+
+function readSetup() {
+  S.name = ($("nameIn").value.trim() || "Player").slice(0, 14);
+  S.bigZone = $("bigZone").checked;
+  remember();
+  unlockAudio();
+}
+
+$("hostBtn").onclick = () => { readSetup(); hostGame(); };
+$("joinBtn").onclick = () => { readSetup(); $("joinErr").hidden = true; show("joinScreen"); setTimeout(() => $("codeIn").focus(), 50); };
+$("joinBack").onclick = () => show("home");
+$("joinGo").onclick = () => {
+  const code = $("codeIn").value.trim().toUpperCase();
+  if (code.length !== 4) { $("joinErr").textContent = "The code has 4 letters."; $("joinErr").hidden = false; return; }
+  joinGame(code);
+};
+$("codeIn").addEventListener("keydown", (e) => { if (e.key === "Enter") $("joinGo").click(); });
+$("soloBtn").onclick = () => { readSetup(); soloGame(); };
+$("lobbyBack").onclick = () => leave();
+$("endHome").onclick = () => leave();
+$("startBtn").onclick = () => { if (S.mode !== "solo") send({ t: "start" }); beginCountdown(); };
+$("againBtn").onclick = () => {
+  if (S.mode === "solo") { beginCountdown(); return; }
+  if (S.mode === "host") { send({ t: "start" }); beginCountdown(); return; }
+  send({ t: "again" }); $("againMsg").textContent = "Waiting for the other player to start…"; $("againMsg").hidden = false; $("againBtn").disabled = true;
+};
+
+// ---------------------------------------------------------------- camera + body detection
+let landmarker = null, poses = [], lastDetect = 0, detectMs = 0, lastTs = 0, detectorPromise = null;
+
+function source() { return TEST_IMAGE ? still : cam; }
+function srcSize() {
+  const s = source();
+  return TEST_IMAGE ? [s.naturalWidth, s.naturalHeight] : [s.videoWidth, s.videoHeight];
+}
+
+async function startCamera() {
+  if (S.camReady) return true;
+  $("camMsg").textContent = "Starting the camera…";
+  try {
+    if (TEST_IMAGE) {
+      still.src = TEST_IMAGE; still.hidden = false; cam.hidden = true;
+      await still.decode();
+    } else {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
+      });
+      cam.srcObject = stream;
+      await cam.play();
+    }
+    S.camReady = true;
+  } catch (e) {
+    console.warn(e);
+    $("camMsg").innerHTML = '<span class="err">Camera blocked.</span> Allow camera access for this site, then try again.';
+    return false;
+  }
+  $("camMsg").textContent = "Loading the body detector…";
+  await loadDetector();
+  $("camMsg").textContent = landmarker ? "Camera and body detector ready!" : "Body detector failed to load. Check the internet connection.";
+  return true;
+}
+
+function loadDetector() {
+  if (!detectorPromise) detectorPromise = (async () => {
+    const files = await FilesetResolver.forVisionTasks(WASM);
+    for (const delegate of ["GPU", "CPU"]) {
+      try {
+        landmarker = await PoseLandmarker.createFromOptions(files, {
+          baseOptions: { modelAssetPath: MODEL, delegate },
+          runningMode: "VIDEO", numPoses: 2,
+          minPoseDetectionConfidence: 0.45, minPosePresenceConfidence: 0.45, minTrackingConfidence: 0.45,
+        });
+        console.log("pose detector ready on", delegate);
+        return;
+      } catch (e) { console.warn("pose detector failed on", delegate, e); }
+    }
+  })();
+  return detectorPromise;
+}
+
+function detectNow() {
+  if (!landmarker || !S.camReady) return;
+  const [w] = srcSize();
+  if (!w) return;
+  const t0 = performance.now();
+  const ts = Math.max(lastTs + 1, Math.round(t0));
+  lastTs = ts;
+  try {
+    const r = landmarker.detectForVideo(source(), ts);
+    poses = r.landmarks || [];
+  } catch (e) { console.warn(e); }
+  lastDetect = performance.now();
+  detectMs = detectMs * 0.8 + (lastDetect - t0) * 0.2;
+}
+
+// video pixels are shown with object-fit: cover, so map normalized landmarks onto the screen the same way
+function cover() {
+  const W = innerWidth, H = innerHeight, [sw, sh] = srcSize();
+  const s = Math.max(W / sw, H / sh), dw = sw * s, dh = sh * s;
+  return { ox: (W - dw) / 2, oy: (H - dh) / 2, dw, dh };
+}
+
+const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
+function segDist(px, py, a, b) {
+  const vx = b.x - a.x, vy = b.y - a.y, len = vx * vx + vy * vy || 1;
+  const t = Math.max(0, Math.min(1, ((px - a.x) * vx + (py - a.y) * vy) / len));
+  return dist(px, py, a.x + t * vx, a.y + t * vy);
+}
+function inPoly(px, py, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i], b = pts[j];
+    if ((a.y > py) !== (b.y > py) && px < ((b.x - a.x) * (py - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+function grow(pts, k) {
+  const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length, cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+  return pts.map((p) => ({ x: cx + (p.x - cx) * k, y: cy + (p.y - cy) * k }));
+}
+
+// what's under the crosshair: "body", "head" or null
+function aimAt(px, py) {
+  const m = cover();
+  const zone = S.bigZone ? 1.45 : 1.15;
+  let best = null;
+  for (const lm of poses) {
+    const P = (i) => ({ x: m.ox + lm[i].x * m.dw, y: m.oy + lm[i].y * m.dh, v: lm[i].visibility ?? 1 });
+    const ls = P(11), rs = P(12);
+    if (ls.v < 0.35 && rs.v < 0.35) continue;
+    const shoulderW = Math.max(dist(ls.x, ls.y, rs.x, rs.y), 24);
+    const nose = P(0), le = P(7), re = P(8);
+    const earW = le.v > 0.3 && re.v > 0.3 ? dist(le.x, le.y, re.x, re.y) : shoulderW * 0.45;
+    const headR = Math.max(earW * 0.85, shoulderW * 0.33);
+    const head = { x: nose.x, y: nose.y - headR * 0.15, r: headR };
+    if (nose.v > 0.3 && dist(px, py, head.x, head.y) < head.r) return { zone: "head", head };
+    let lh = P(23), rh = P(24);
+    if (lh.v < 0.3 || rh.v < 0.3) {
+      lh = { x: ls.x, y: ls.y + shoulderW * 1.4 }; rh = { x: rs.x, y: rs.y + shoulderW * 1.4 };
+    }
+    const torso = grow([ls, rs, rh, lh], zone);
+    if (inPoly(px, py, torso)) return { zone: "body", torso };
+    const r = Math.max(shoulderW * 0.17, 16) * (S.bigZone ? 1.5 : 1);
+    for (const [a, b] of [[11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 26], [26, 28]]) {
+      const A = P(a), B = P(b);
+      if (A.v > 0.4 && B.v > 0.4 && segDist(px, py, A, B) < r) return { zone: "body", torso };
+    }
+    if (!best) best = { zone: null, torso };
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------- networking (direct device-to-device)
+function makeCode() {
+  const abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  return Array.from({ length: 4 }, () => abc[Math.floor(Math.random() * abc.length)]).join("");
+}
+function send(msg) { if (S.conn && S.conn.open) S.conn.send(msg); }
+
+function hostGame() {
+  S.mode = "host";
+  S.code = makeCode();
+  $("lobbyTitle").textContent = "Your game code";
+  $("lobbyCode").textContent = S.code;
+  $("lobbyCode").hidden = false;
+  $("lobbyMsg").textContent = "Connecting…";
+  $("lobbyPlayers").hidden = true;
+  $("startBtn").hidden = false; $("startBtn").disabled = true;
+  show("lobby");
+  startCamera();
+  S.peer = new Peer(PEER_PREFIX + S.code, { debug: 1 });
+  S.peer.on("open", () => ($("lobbyMsg").textContent = "Tell the other player to tap Join and type this code."));
+  S.peer.on("connection", (c) => { if (S.conn && S.conn.open) { c.close(); return; } wire(c); });
+  S.peer.on("error", (e) => {
+    console.warn(e);
+    if (e.type === "unavailable-id") { S.peer.destroy(); hostGame(); return; }
+    $("lobbyMsg").innerHTML = '<span class="err">Connection problem.</span> Check the Wi-Fi and try again.';
+  });
+}
+
+function joinGame(code) {
+  S.mode = "join";
+  S.code = code;
+  $("lobbyTitle").textContent = "Joining game";
+  $("lobbyCode").textContent = code;
+  $("lobbyMsg").textContent = "Connecting…";
+  $("lobbyPlayers").hidden = true;
+  $("startBtn").hidden = true;
+  show("lobby");
+  startCamera();
+  S.peer = new Peer({ debug: 1 });
+  S.peer.on("open", () => wire(S.peer.connect(PEER_PREFIX + code, { reliable: true })));
+  S.peer.on("error", (e) => {
+    console.warn(e);
+    if (e.type === "peer-unavailable") {
+      leave(); show("joinScreen");
+      $("joinErr").textContent = "No game with that code. Check the letters and try again.";
+      $("joinErr").hidden = false;
+      return;
+    }
+    $("lobbyMsg").innerHTML = '<span class="err">Connection problem.</span> Check the Wi-Fi and try again.';
+  });
+}
+
+function wire(c) {
+  S.conn = c;
+  c.on("open", () => send({ t: "hello", name: S.name, blaster: S.blaster }));
+  c.on("data", onMsg);
+  c.on("close", () => {
+    S.conn = null;
+    if (S.playing) endRound("left");
+    else if (!$("lobby").hidden) {
+      $("lobbyMsg").textContent = S.mode === "host" ? "The other player left. Waiting for someone to join…" : "The host left the game.";
+      $("lobbyPlayers").hidden = true; $("startBtn").disabled = true;
+    }
+  });
+}
+
+function onMsg(m) {
+  if (!m || !m.t) return;
+  if (m.t === "hello") {
+    S.opp = { name: String(m.name || "Player 2").slice(0, 14), blaster: BLASTERS[m.blaster] ? m.blaster : "dart" };
+    $("lp1").textContent = S.name; $("lp2").textContent = S.opp.name;
+    $("lobbyPlayers").hidden = false;
+    $("lobbyMsg").textContent = S.mode === "host" ? `${S.opp.name} joined! Tap Start when you're both ready.` : `Connected! Waiting for ${S.opp.name} to start…`;
+    $("startBtn").disabled = false;
+  } else if (m.t === "start") {
+    beginCountdown();
+  } else if (m.t === "again") {
+    if (S.mode === "host") { $("againMsg").textContent = `${S.opp.name} wants a rematch! Tap Play again.`; $("againMsg").hidden = false; }
+  } else if (m.t === "hit") {
+    gotHit(m);
+  } else if (m.t === "ack") {
+    if (m.ok) { S.my++; scored(); }
+    else toast(`${S.opp.name} is still slimed!`, "#fff", 900);
+  }
+}
+
+function leave() {
+  S.playing = false;
+  try { S.conn && S.conn.close(); } catch (e) {}
+  try { S.peer && S.peer.destroy(); } catch (e) {}
+  S.conn = null; S.peer = null; S.mode = null;
+  inGameUI(false);
+  $("countdown").hidden = true;
+  show("home");
+}
+
+// ---------------------------------------------------------------- game flow
+function soloGame() {
+  S.mode = "solo";
+  S.opp = { name: "Practice", blaster: S.blaster };
+  $("lobbyTitle").textContent = "Practice";
+  $("lobbyCode").hidden = true;
+  $("lobbyMsg").textContent = "Splat anyone who walks by! Hits are counted on your screen only.";
+  $("lobbyPlayers").hidden = true;
+  $("startBtn").hidden = false; $("startBtn").disabled = true;
+  show("lobby");
+  startCamera().then((ok) => ($("startBtn").disabled = !ok));
+}
+
+let countdownTimer = 0;
+async function beginCountdown() {
+  if (!S.camReady) { const ok = await startCamera(); if (!ok) return; }
+  show(null);
+  $("endScreen").hidden = true; $("againMsg").hidden = true; $("againBtn").disabled = false;
+  S.my = 0; S.their = 0; S.safeUntil = 0; S.slimedUntil = 0; S.playing = false;
+  splats.length = 0; shots.length = 0; stuck.length = 0;
+  $("myName").textContent = S.name;
+  $("theirName").textContent = S.mode === "solo" ? "Time" : S.opp.name;
+  $("theirScore").style.visibility = S.mode === "solo" ? "hidden" : "visible";
+  $("blasterTag").textContent = `${BLASTERS[S.blaster].emoji} ${BLASTERS[S.blaster].name}`;
+  updateScores();
+  inGameUI(true);
+  $("clock").textContent = fmt(ROUND_SECS);
+  let n = 3;
+  const cd = $("countdown");
+  cd.hidden = false; cd.textContent = n; sfx.beep(520);
+  clearInterval(countdownTimer);
+  countdownTimer = setInterval(() => {
+    n--;
+    if (n > 0) { cd.textContent = n; sfx.beep(520); }
+    else if (n === 0) { cd.textContent = "GO!"; sfx.beep(880); S.playing = true; S.endAt = performance.now() + ROUND_SECS * 1000; }
+    else { cd.hidden = true; clearInterval(countdownTimer); }
+  }, 900);
+}
+
+const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, "0")}`;
+function updateScores() {
+  $("myScore").querySelector(".pts").textContent = S.my;
+  $("theirScore").querySelector(".pts").textContent = S.their;
+}
+
+function scored() {
+  updateScores();
+  toast("SPLAT! +1", BLASTERS[S.blaster].color);
+  sfx.score();
+  checkEnd();
+}
+
+function checkEnd() {
+  if (!S.playing) return;
+  if (S.mode !== "solo" && (S.my >= WIN_SCORE || S.their >= WIN_SCORE)) endRound();
+  else if (performance.now() >= S.endAt) endRound();
+}
+
+function endRound(reason) {
+  if (!S.playing && reason !== "left") return;
+  S.playing = false;
+  inGameUI(false);
+  let title, line;
+  if (S.mode === "solo") { title = "Practice over!"; line = `You splatted ${S.my} time${S.my === 1 ? "" : "s"}.`; }
+  else if (reason === "left") { title = "Game over"; line = `${S.opp.name} left the game. Final score ${S.my} to ${S.their}.`; }
+  else if (S.my > S.their) { title = "YOU WIN!"; line = `${S.name} ${S.my}, ${S.opp.name} ${S.their}. What a splat-tastic game!`; }
+  else if (S.their > S.my) { title = `${S.opp.name} wins!`; line = `${S.opp.name} ${S.their}, ${S.name} ${S.my}. Rematch?`; }
+  else { title = "It's a tie!"; line = `${S.my} to ${S.their}. Time for a rematch!`; }
+  $("endTitle").textContent = title;
+  $("endScore").textContent = line;
+  $("againBtn").hidden = reason === "left";
+  $("againMsg").hidden = true; $("againBtn").disabled = false;
+  show("endScreen");
+  S.my > S.their || S.mode === "solo" ? sfx.win() : sfx.lose();
+}
+
+// ---------------------------------------------------------------- shooting
+function aimPoint() { return { x: innerWidth / 2, y: innerHeight * 0.48 }; }
+
+function fire() {
+  if (!S.playing) return;
+  const now = performance.now();
+  if (now < S.slimedUntil) { toast("You're slimed! Wipe it off…", "#fff", 700); return; }
+  if (now - S.lastShot < SHOT_GAP) return;
+  S.lastShot = now;
+  if (now - lastDetect > 150) detectNow();
+  const a = aimPoint();
+  const hit = aimAt(a.x, a.y);
+  sfx.fire(S.blaster);
+  shots.push({ t: now, kind: S.blaster, x: a.x, y: a.y });
+  setTimeout(() => {
+    if (!S.playing) return;
+    if (!hit || !hit.zone) { burst(a.x, a.y, S.blaster, false); toast("Missed!", "#fff", 600); return; }
+    if (hit.zone === "head") { toast("Not the face! Body only", "#ffd447", 1200); sfx.nope(); return; }
+    burst(a.x, a.y, S.blaster, true);
+    if (S.mode === "solo") { S.my++; scored(); return; }
+    send({ t: "hit", id: ++S.shotId, blaster: S.blaster });
+  }, FLIGHT_MS);
+}
+
+function gotHit(m) {
+  const now = performance.now();
+  if (!S.playing || now < S.safeUntil) { send({ t: "ack", id: m.id, ok: false }); return; }
+  S.their++;
+  S.safeUntil = now + SAFE_MS;
+  S.slimedUntil = now + SLIMED_MS;
+  slimeScreen(BLASTERS[m.blaster] ? m.blaster : "slime");
+  updateScores();
+  toast(`SPLAT! ${S.opp.name} got you!`, "#fff", 1500);
+  sfx.gotHit(m.blaster);
+  send({ t: "ack", id: m.id, ok: true });
+  checkEnd();
+}
+
+$("fire").addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); $("fire").classList.add("down"); fire(); });
+$("fire").addEventListener("pointerup", () => $("fire").classList.remove("down"));
+$("stage").addEventListener("pointerdown", () => fire());
+
+// ---------------------------------------------------------------- effects
+const shots = [], splats = [], stuck = [];
+let dpr = 1;
+function resize() {
+  dpr = Math.min(devicePixelRatio || 1, 2);
+  fx.width = Math.round(innerWidth * dpr); fx.height = Math.round(innerHeight * dpr);
+}
+addEventListener("resize", resize); resize();
+
+function burst(x, y, kind, hit) {
+  const c = BLASTERS[kind].color;
+  for (let i = 0; i < (hit ? 18 : 7); i++) {
+    const a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * (hit ? 260 : 120);
+    splats.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: 4 + Math.random() * (hit ? 10 : 5), c, t: performance.now(), life: hit ? 700 : 400 });
+  }
+}
+
+// what you see when YOU get splatted, depending on the other player's blaster
+function slimeScreen(kind) {
+  const W = innerWidth, H = innerHeight, now = performance.now();
+  const n = kind === "dart" ? 7 : 12;
+  for (let i = 0; i < n; i++) {
+    stuck.push({ kind, x: W * (0.1 + Math.random() * 0.8), y: H * (0.08 + Math.random() * 0.75), r: 30 + Math.random() * 55,
+      rot: Math.random() * Math.PI * 2, t: now, life: SLIMED_MS + 600 + Math.random() * 500, drip: 40 + Math.random() * 120, seed: Math.random() });
+  }
+}
+
+// soft, gooey blob: a wobbly ring of points joined with curves through their midpoints
+function blob(x, y, r, color, seed) {
+  const n = 10, pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2, rr = r * (0.82 + 0.18 * Math.sin(i * 1.7 + seed * 11));
+    pts.push([x + Math.cos(a) * rr, y + Math.sin(a) * rr]);
+  }
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  let m0 = mid(pts[n - 1], pts[0]);
+  ctx.moveTo(m0[0], m0[1]);
+  for (let i = 0; i < n; i++) {
+    const p = pts[i], m = mid(p, pts[(i + 1) % n]);
+    ctx.quadraticCurveTo(p[0], p[1], m[0], m[1]);
+  }
+  ctx.closePath(); ctx.fill();
+}
+
+function drawProjectile(kind, x, y, s) {
+  if (kind === "dart") {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(-Math.PI / 2);
+    ctx.fillStyle = "#ff8a1f"; ctx.fillRect(-26 * s, -7 * s, 40 * s, 14 * s);
+    ctx.fillStyle = "#1d6fe0"; ctx.beginPath(); ctx.arc(16 * s, 0, 8 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  } else if (kind === "slime") {
+    blob(x, y, 20 * s, "#7ae243", 0.3); blob(x + 6 * s, y - 6 * s, 7 * s, "#c9ff9e", 0.7);
+  } else {
+    ctx.fillStyle = "#4cc2ff"; ctx.beginPath(); ctx.ellipse(x, y, 18 * s, 22 * s, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.7)"; ctx.beginPath(); ctx.ellipse(x - 6 * s, y - 8 * s, 5 * s, 7 * s, -0.4, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawStuck(o, now) {
+  const age = now - o.t, k = Math.min(1, age / 120), fade = Math.max(0, Math.min(1, (o.life - age) / 500));
+  ctx.globalAlpha = fade;
+  if (o.kind === "dart") {
+    // foam darts stuck to the screen with their suction cups
+    ctx.save(); ctx.translate(o.x, o.y); ctx.rotate(o.rot);
+    ctx.fillStyle = "#ff8a1f"; ctx.fillRect(-o.r * 0.9, -o.r * 0.18, o.r * 1.3, o.r * 0.36);
+    ctx.fillStyle = "#1d6fe0"; ctx.beginPath(); ctx.arc(o.r * 0.5, 0, o.r * 0.32 * k, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  } else {
+    const color = o.kind === "slime" ? "rgba(122,226,67,.92)" : "rgba(76,194,255,.75)";
+    const drip = Math.min(o.drip, age * 0.08);
+    blob(o.x, o.y, o.r * k, color, o.seed);
+    ctx.fillStyle = color;
+    ctx.fillRect(o.x - o.r * 0.12, o.y, o.r * 0.24, drip);
+    ctx.beginPath(); ctx.arc(o.x, o.y + drip, o.r * 0.16, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawCrosshair(now) {
+  const a = aimPoint();
+  const res = S.playing ? aimAt(a.x, a.y) : null;
+  const zone = res && res.zone;
+  const color = zone === "body" ? "#7ae243" : zone === "head" ? "#ffd447" : "rgba(255,255,255,.9)";
+  if (res && res.torso && zone === "body") {
+    ctx.fillStyle = "rgba(122,226,67,.18)";
+    ctx.beginPath(); res.torso.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.fill();
+  }
+  const r = zone === "body" ? 30 + Math.sin(now / 90) * 3 : 34;
+  ctx.strokeStyle = "rgba(0,0,0,.45)"; ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.arc(a.x, a.y, r, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = color; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(a.x, a.y, r, 0, Math.PI * 2); ctx.stroke();
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    ctx.beginPath(); ctx.moveTo(a.x + dx * (r - 10), a.y + dy * (r - 10)); ctx.lineTo(a.x + dx * (r + 12), a.y + dy * (r + 12)); ctx.stroke();
+  }
+  ctx.fillStyle = color; ctx.beginPath(); ctx.arc(a.x, a.y, 3.5, 0, Math.PI * 2); ctx.fill();
+  if (zone === "body" || zone === "head") {
+    ctx.font = `20px "Lilita One", sans-serif`; ctx.textAlign = "center";
+    ctx.lineWidth = 5; ctx.strokeStyle = "rgba(0,0,0,.55)";
+    const label = zone === "body" ? "LOCKED!" : "NO FACES!";
+    ctx.strokeText(label, a.x, a.y + r + 34); ctx.fillText(label, a.x, a.y + r + 34);
+  }
+}
+
+function frame() {
+  const now = performance.now();
+  if (S.camReady && landmarker && now - lastDetect > Math.max(70, detectMs * 1.6)) detectNow();
+  if (S.playing) {
+    const left = (S.endAt - now) / 1000;
+    $("clock").textContent = fmt(Math.ceil(Math.max(0, left)));
+    $("clock").style.color = left < 15 ? "#ffd447" : "#fff";
+    if (left <= 0) checkEnd();
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, innerWidth, innerHeight);
+  if (S.playing || !$("countdown").hidden) drawCrosshair(now);
+  // flying shots
+  for (let i = shots.length - 1; i >= 0; i--) {
+    const s = shots[i], k = (now - s.t) / FLIGHT_MS;
+    if (k >= 1) { shots.splice(i, 1); continue; }
+    const sx = innerWidth * 0.62, sy = innerHeight + 30;
+    drawProjectile(s.kind, sx + (s.x - sx) * k, sy + (s.y - sy) * k, 1.4 - k * 0.8);
+  }
+  // impact bits
+  for (let i = splats.length - 1; i >= 0; i--) {
+    const p = splats[i], age = (now - p.t) / 1000;
+    if (age * 1000 > p.life) { splats.splice(i, 1); continue; }
+    ctx.globalAlpha = 1 - (age * 1000) / p.life;
+    ctx.fillStyle = p.c; ctx.beginPath(); ctx.arc(p.x + p.vx * age, p.y + p.vy * age + 300 * age * age, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // stuff stuck on your screen after you get splatted
+  for (let i = stuck.length - 1; i >= 0; i--) {
+    if (now - stuck[i].t > stuck[i].life) { stuck.splice(i, 1); continue; }
+    drawStuck(stuck[i], now);
+  }
+  if (S.playing && now < S.safeUntil && now >= S.slimedUntil) {
+    ctx.strokeStyle = `rgba(76,194,255,${0.5 + 0.3 * Math.sin(now / 80)})`; ctx.lineWidth = 10;
+    ctx.strokeRect(5, 5, innerWidth - 10, innerHeight - 10);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------------------------------------------------------------- sound
+let ac = null;
+function unlockAudio() {
+  try { if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === "suspended") ac.resume(); } catch (e) { ac = null; }
+}
+function tone(f, dur, { type = "square", vol = 0.08, slide = 0, delay = 0 } = {}) {
+  if (!ac) return;
+  const t = ac.currentTime + delay, o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, f + slide), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(t + dur + 0.05);
+}
+function noise(dur, vol = 0.12, freq = 900, delay = 0) {
+  if (!ac) return;
+  const t = ac.currentTime + delay, len = Math.floor(ac.sampleRate * dur), buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+  src.buffer = buf; f.type = "lowpass"; f.frequency.value = freq; g.gain.value = vol;
+  src.connect(f).connect(g).connect(ac.destination); src.start(t);
+}
+const sfx = {
+  fire(kind) {
+    if (kind === "dart") { tone(900, 0.08, { type: "triangle", vol: 0.1, slide: -500 }); noise(0.06, 0.08, 3000); }
+    else if (kind === "slime") { tone(220, 0.18, { type: "sine", vol: 0.16, slide: 260 }); }
+    else { tone(500, 0.12, { type: "sine", vol: 0.12, slide: -250 }); noise(0.1, 0.05, 1500); }
+  },
+  score() { [660, 880, 1320].forEach((f, i) => tone(f, 0.12, { type: "triangle", vol: 0.1, delay: i * 0.06 })); },
+  gotHit(kind) { noise(0.35, 0.22, kind === "balloon" ? 2200 : 700); tone(180, 0.3, { type: "sine", vol: 0.14, slide: -90 }); },
+  nope() { tone(200, 0.2, { vol: 0.07, slide: -80 }); },
+  beep(f) { tone(f, 0.15, { type: "square", vol: 0.07 }); },
+  win() { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.22, { type: "triangle", vol: 0.1, delay: i * 0.12 })); },
+  lose() { [392, 330, 262].forEach((f, i) => tone(f, 0.25, { type: "triangle", vol: 0.09, delay: i * 0.15 })); },
+};
+
+// dev hook for automated checks (only when testing with a still image)
+if (TEST_IMAGE) window.__splat = { S, aimAt, detectNow, gotHit, get poses() { return poses; }, get landmarker() { return landmarker; }, startCamera, cover };
+</script>
+</body>
+</html>
