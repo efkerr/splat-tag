@@ -6,6 +6,8 @@ const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", "
 http.createServer((req, res) => {
   let p = decodeURIComponent(req.url.split("?")[0]);
   if (p.endsWith("/")) p += "index.html";
+  // PUBLIC=1 (when shared through a tunnel): serve the game page only, never the test photos or other files
+  if (process.env.PUBLIC === "1" && p !== "/index.html") { res.writeHead(404); return res.end("not found"); }
   const file = path.join(root, path.normalize(p));
   if (!file.startsWith(root)) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, data) => {
