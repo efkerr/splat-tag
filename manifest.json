@@ -1,0 +1,10 @@
+{
+  "name": "Splat Tag",
+  "short_name": "Splat Tag",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#1b0f3d",
+  "theme_color": "#1b0f3d",
+  "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }]
+}
