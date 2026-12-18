@@ -115,6 +115,7 @@ input.code { font: 40px/1 var(--display); letter-spacing: .25em; text-transform:
 <div id="blasterTag" hidden></div>
 <button id="fire" hidden aria-label="Fire">FIRE</button>
 <div id="toast"></div>
+<pre id="debug" hidden style="position:fixed;left:8px;bottom:8px;margin:0;padding:6px 8px;background:rgba(0,0,0,.7);color:#9f9;font:11px/1.35 ui-monospace,Menlo,monospace;border-radius:8px;pointer-events:none;z-index:9;max-width:70vw;white-space:pre-wrap"></pre>
 <div id="countdown" hidden></div>
 
 <!-- home -->
@@ -140,7 +141,7 @@ input.code { font: 40px/1 var(--display); letter-spacing: .25em; text-transform:
       <button class="btn alt" id="joinBtn">Join a game</button>
     </div>
     <div class="row" style="margin-top:12px"><button class="btn ghost" id="soloBtn">Practice on my own</button></div>
-    <p class="small">Walk, don't run. Play in a bright room and stay in your play zone.</p>
+    <p class="small">Walk, don't run. Play in a bright room and stay in your play zone. No sound? Turn off silent mode.</p>
   </div>
 </div>
 
@@ -291,6 +292,12 @@ $("againBtn").onclick = () => {
 
 // ---------------------------------------------------------------- camera + body detection
 let landmarker = null, poses = [], lastDetect = 0, detectMs = 0, lastTs = 0, detectorPromise = null;
+let delegateUsed = "", detectGap = 90, slowStrikes = 0, camRestarts = 0, lastErr = "";
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+// the detector looks at a small copy of each frame: much less work, same landmark positions
+const small = document.createElement("canvas"), smallCtx = small.getContext("2d", { willReadFrequently: false });
+addEventListener("error", (e) => (lastErr = String(e.message || e)));
+addEventListener("unhandledrejection", (e) => (lastErr = String((e.reason && e.reason.message) || e.reason)));
 
 function source() { return TEST_IMAGE ? still : cam; }
 function srcSize() {
@@ -306,11 +313,7 @@ async function startCamera() {
       still.src = TEST_IMAGE; still.hidden = false; cam.hidden = true;
       await still.decode();
     } else {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
-      });
-      cam.srcObject = stream;
-      await cam.play();
+      await openCamera();
     }
     S.camReady = true;
   } catch (e) {
@@ -324,16 +327,53 @@ async function startCamera() {
   return true;
 }
 
+async function openCamera() {
+  const old = cam.srcObject;
+  if (old) old.getTracks().forEach((t) => t.stop());
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: "environment" }, width: { ideal: 960 }, height: { ideal: 540 } }, audio: false,
+  });
+  cam.srcObject = stream;
+  await cam.play();
+  camSeen = { time: -1, at: performance.now() };
+}
+
+// If the picture stops moving (iOS can interrupt the camera), nudge it, then restart it.
+let camSeen = { time: -1, at: 0 }, camFixing = false;
+async function checkCamera(now) {
+  if (TEST_IMAGE || !S.camReady || camFixing || document.visibilityState !== "visible") return;
+  const track = cam.srcObject && cam.srcObject.getVideoTracks()[0];
+  if (cam.currentTime !== camSeen.time) { camSeen = { time: cam.currentTime, at: now }; return; }
+  const stuck = now - camSeen.at;
+  const dead = !track || track.readyState === "ended";
+  if (!dead && stuck < 1200) return;
+  camFixing = true;
+  try {
+    if (!dead && stuck < 2500) { await cam.play(); }
+    else {
+      camRestarts++;
+      status("Camera hiccup, fixing it…", 2000);
+      await openCamera();
+    }
+  } catch (e) { lastErr = "camera: " + (e.message || e); }
+  camSeen.at = performance.now();
+  camFixing = false;
+}
+cam.addEventListener("pause", () => { if (S.camReady && !TEST_IMAGE) cam.play().catch(() => {}); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") camSeen.at = performance.now() - 1300; });
+
 function loadDetector() {
   if (!detectorPromise) detectorPromise = (async () => {
     const files = await FilesetResolver.forVisionTasks(WASM);
-    for (const delegate of ["GPU", "CPU"]) {
+    // iPhones/iPads are steadier on the CPU path; everything else tries the GPU first
+    for (const delegate of IS_IOS ? ["CPU", "GPU"] : ["GPU", "CPU"]) {
       try {
         landmarker = await PoseLandmarker.createFromOptions(files, {
           baseOptions: { modelAssetPath: MODEL, delegate },
           runningMode: "VIDEO", numPoses: 2,
           minPoseDetectionConfidence: 0.45, minPosePresenceConfidence: 0.45, minTrackingConfidence: 0.45,
         });
+        delegateUsed = delegate;
         console.log("pose detector ready on", delegate);
         return;
       } catch (e) { console.warn("pose detector failed on", delegate, e); }
@@ -350,11 +390,19 @@ function detectNow() {
   const ts = Math.max(lastTs + 1, Math.round(t0));
   lastTs = ts;
   try {
-    const r = landmarker.detectForVideo(source(), ts);
+    const [sw, sh] = srcSize();
+    // 640px on the longest side: small enough to be quick, big enough to still find a person across the room
+    const k = Math.min(1, 640 / Math.max(sw, sh)), w = Math.round(sw * k), h = Math.round(sh * k);
+    if (small.width !== w || small.height !== h) { small.width = w; small.height = h; }
+    smallCtx.drawImage(source(), 0, 0, w, h);
+    const r = landmarker.detectForVideo(small, ts);
     poses = r.landmarks || [];
-  } catch (e) { console.warn(e); }
+  } catch (e) { console.warn(e); lastErr = "detect: " + (e.message || e); }
   lastDetect = performance.now();
-  detectMs = detectMs * 0.8 + (lastDetect - t0) * 0.2;
+  const took = lastDetect - t0;
+  detectMs = detectMs * 0.8 + took * 0.2;
+  // a very slow frame means the phone is struggling: look less often so the game stays smooth
+  if (took > 700 && ++slowStrikes >= 2) { detectGap = Math.min(400, detectGap * 2); slowStrikes = 0; }
 }
 
 // video pixels are shown with object-fit: cover, so map normalized landmarks onto the screen the same way
@@ -466,8 +514,19 @@ function joinGame(code) {
   });
 }
 
+// both phones say "ping" every 2 seconds; silence means the link dropped
+let lastHeard = 0, linkLost = false;
+setInterval(() => send({ t: "ping" }), 2000);
+function checkLink(now) {
+  if (!S.playing || S.mode === "solo") return;
+  const quiet = now - lastHeard > 7000;
+  if (quiet && !linkLost) { linkLost = true; status(`Lost touch with ${S.opp.name}… keep the game open on both phones`, 0); }
+  else if (!quiet && linkLost) { linkLost = false; status("Reconnected!", 1500); }
+}
+
 function wire(c) {
   S.conn = c;
+  lastHeard = performance.now();
   c.on("open", () => send({ t: "hello", name: S.name, blaster: S.blaster }));
   c.on("data", onMsg);
   c.on("close", () => {
@@ -482,6 +541,8 @@ function wire(c) {
 
 function onMsg(m) {
   if (!m || !m.t) return;
+  lastHeard = performance.now();
+  if (m.t === "ping") return;
   if (m.t === "hello") {
     S.opp = { name: String(m.name || "Player 2").slice(0, 14), blaster: BLASTERS[m.blaster] ? m.blaster : "dart" };
     $("lp1").textContent = S.name; $("lp2").textContent = S.opp.name;
@@ -529,6 +590,7 @@ async function beginCountdown() {
   show(null);
   $("endScreen").hidden = true; $("againMsg").hidden = true; $("againBtn").disabled = false;
   S.my = 0; S.their = 0; S.safeUntil = 0; S.slimedUntil = 0; S.playing = false;
+  lastHeard = performance.now(); linkLost = false;
   splats.length = 0; shots.length = 0; stuck.length = 0;
   $("myName").textContent = S.name;
   $("theirName").textContent = S.mode === "solo" ? "Time" : S.opp.name;
@@ -744,7 +806,9 @@ function frame() {
 }
 function drawFrame() {
   const now = performance.now();
-  if (S.camReady && landmarker && now - lastDetect > Math.max(70, detectMs * 1.6)) detectNow();
+  checkCamera(now);
+  if (S.camReady && landmarker && now - lastDetect > Math.max(detectGap, detectMs * 1.6)) detectNow();
+  checkLink(now);
   if (S.playing) {
     const left = (S.endAt - now) / 1000;
     $("clock").textContent = fmt(Math.ceil(Math.max(0, left)));
@@ -782,12 +846,10 @@ function drawFrame() {
 requestAnimationFrame(frame);
 
 // ---------------------------------------------------------------- sound
-// Everything is synthesized (no sound files). On iPhone, the "playback" audio session lets sound
-// play even when the ring/silent switch is on silent.
+// Everything is synthesized (no sound files). We leave the iPhone's audio session alone on purpose:
+// switching it to "playback" can interrupt the camera, which froze the picture mid-game.
 let ac = null, master = null, soundOn = $("soundOn").checked, voiceOn = $("voiceOn").checked, spokeOnce = false, voiceBroken = false;
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
-function setPlayback() { try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {} }
-setPlayback();
 function unlockAudio() {
   try {
     if (!ac) {
@@ -872,6 +934,25 @@ const sfx = {
   // sad trombone "wah wah wah waaah"
   lose() { [[392, 370], [370, 349], [349, 330], [330, 262]].forEach(([a, b], i) => tone(a, i === 3 ? 0.9 : 0.35, { type: "sawtooth", vol: 0.08, to: b, delay: i * 0.38 })); },
 };
+
+// diagnostics: add ?debug=1 to the link, then screenshot this box if something goes wrong
+if (params.get("debug")) {
+  const box = $("debug"); box.hidden = false;
+  let frames = 0, fps = 0, last = performance.now();
+  (function count() { frames++; requestAnimationFrame(count); })();
+  setInterval(() => {
+    const now = performance.now(); fps = Math.round((frames * 1000) / (now - last)); frames = 0; last = now;
+    const track = cam.srcObject && cam.srcObject.getVideoTracks()[0];
+    box.textContent = [
+      `fps ${fps}  detect ${Math.round(detectMs)}ms every ${detectGap}ms  ${delegateUsed || "loading"}`,
+      `people ${poses.length}  cam ${cam.videoWidth}x${cam.videoHeight} ${track ? track.readyState : "-"}${track && track.muted ? " MUTED" : ""}`,
+      `picture still for ${Math.round(now - camSeen.at)}ms  camera restarts ${camRestarts}`,
+      `link ${S.conn && S.conn.open ? "open" : "-"}  heard ${S.mode === "solo" ? "-" : Math.round((now - lastHeard) / 100) / 10 + "s ago"}`,
+      `voice ${voiceOn ? (voiceBroken ? "off (stalled)" : "on") : "off"}  sound ${soundOn ? "on" : "off"}`,
+      lastErr ? `last error: ${lastErr}` : "no errors",
+    ].join("\n");
+  }, 500);
+}
 
 // dev hook for automated checks (only when testing with a still image)
 if (TEST_IMAGE) window.__splat = { S, aimAt, detectNow, gotHit, get poses() { return poses; }, get landmarker() { return landmarker; }, startCamera, cover };
