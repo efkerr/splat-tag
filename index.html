@@ -131,7 +131,10 @@ input.code { font: 40px/1 var(--display); letter-spacing: .25em; text-transform:
       <button class="blaster" data-b="balloon"><span class="ico">💧</span>Water balloons</button>
     </div>
     <label class="check"><input type="checkbox" id="bigZone"> Bigger hit zone (easier, great for kids)</label>
-    <label class="check" style="margin-top:8px"><input type="checkbox" id="soundOn" checked> Sounds and announcer voice</label>
+    <div class="check" style="margin-top:8px; gap:18px">
+      <label class="check" style="margin:0"><input type="checkbox" id="soundOn" checked> Sounds</label>
+      <label class="check" style="margin:0"><input type="checkbox" id="voiceOn" checked> Announcer voice</label>
+    </div>
     <div class="row">
       <button class="btn" id="hostBtn">Start a game</button>
       <button class="btn alt" id="joinBtn">Join a game</button>
@@ -224,9 +227,11 @@ try {
   if (saved.blaster && BLASTERS[saved.blaster]) S.blaster = saved.blaster;
   if (saved.bigZone) $("bigZone").checked = true;
   if (saved.soundOn === false) $("soundOn").checked = false;
+  // Chrome/Firefox/Edge on iPhone run on a limited web view whose speech is unreliable, so the voice starts off there
+  $("voiceOn").checked = saved.voiceOn !== undefined ? saved.voiceOn : !/CriOS|FxiOS|EdgiOS/.test(navigator.userAgent);
 } catch (e) {}
 function remember() {
-  try { localStorage.setItem("splattag", JSON.stringify({ name: S.name, blaster: S.blaster, bigZone: S.bigZone, soundOn })); } catch (e) {}
+  try { localStorage.setItem("splattag", JSON.stringify({ name: S.name, blaster: S.blaster, bigZone: S.bigZone, soundOn, voiceOn })); } catch (e) {}
 }
 document.querySelectorAll(".blaster").forEach((b) => {
   b.classList.toggle("on", b.dataset.b === S.blaster);
@@ -260,6 +265,7 @@ function readSetup() {
   S.name = ($("nameIn").value.trim() || "Player").slice(0, 14);
   S.bigZone = $("bigZone").checked;
   soundOn = $("soundOn").checked;
+  voiceOn = $("voiceOn").checked;
   remember();
   unlockAudio();
 }
@@ -733,6 +739,10 @@ function drawCrosshair(now) {
 }
 
 function frame() {
+  requestAnimationFrame(frame);   // schedule first, so one bad frame can never stop the game
+  try { drawFrame(); } catch (e) { console.warn("frame error", e); }
+}
+function drawFrame() {
   const now = performance.now();
   if (S.camReady && landmarker && now - lastDetect > Math.max(70, detectMs * 1.6)) detectNow();
   if (S.playing) {
@@ -768,19 +778,17 @@ function frame() {
     ctx.strokeStyle = `rgba(76,194,255,${0.5 + 0.3 * Math.sin(now / 80)})`; ctx.lineWidth = 10;
     ctx.strokeRect(5, 5, innerWidth - 10, innerHeight - 10);
   }
-  requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
 // ---------------------------------------------------------------- sound
 // Everything is synthesized (no sound files). On iPhone, the "playback" audio session lets sound
 // play even when the ring/silent switch is on silent.
-let ac = null, master = null, soundOn = $("soundOn").checked, spokeOnce = false;
+let ac = null, master = null, soundOn = $("soundOn").checked, voiceOn = $("voiceOn").checked, spokeOnce = false, voiceBroken = false;
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 function setPlayback() { try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {} }
 setPlayback();
 function unlockAudio() {
-  setPlayback();
   try {
     if (!ac) {
       ac = new (window.AudioContext || window.webkitAudioContext)();
@@ -793,19 +801,28 @@ function unlockAudio() {
   } catch (e) { ac = null; }
   // iPhones only allow speech once it has been started from a tap
   try {
-    if (window.speechSynthesis && !spokeOnce) {
+    if (voiceOn && window.speechSynthesis && !spokeOnce) {
       const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); spokeOnce = true;
     }
   } catch (e) {}
 }
+// Announcer: never interrupts itself (cancel + speak can hang some iPhone browsers), runs just after
+// the moment it describes, and turns itself off for the session if the voice engine stops responding.
 function say(text) {
-  if (!soundOn || !window.speechSynthesis) return;
-  try {
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.rate = 1.12; u.pitch = 1.35; u.volume = 1;
-    speechSynthesis.speak(u);
-  } catch (e) {}
+  if (!voiceOn || voiceBroken || !window.speechSynthesis) return;
+  setTimeout(() => {
+    try {
+      if (speechSynthesis.speaking || speechSynthesis.pending) return;
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 1.12; u.pitch = 1.35; u.volume = 1;
+      let started = false;
+      u.onstart = () => (started = true);
+      speechSynthesis.speak(u);
+      setTimeout(() => {
+        if (!started) { voiceBroken = true; try { speechSynthesis.cancel(); } catch (e) {} console.warn("announcer voice turned off: no response"); }
+      }, 2000);
+    } catch (e) { voiceBroken = true; }
+  }, 60);
 }
 function tone(f, dur, { type = "square", vol = 0.1, slide = 0, delay = 0, to = 0 } = {}) {
   if (!ac || !soundOn) return;
