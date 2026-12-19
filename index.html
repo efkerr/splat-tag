@@ -193,13 +193,17 @@ input.code { font: 40px/1 var(--display); letter-spacing: .25em; text-transform:
   </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.18.0/dist/mqtt.min.js"></script>
 <script type="module">
 import { PoseLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
-const PEER_PREFIX = "splattag-v1-";
+// Free public message relays (MQTT over secure websockets). Phones never connect to each other
+// directly, so it works across Wi-Fi, mobile data, iPhone and Android. Tried in order.
+const RELAYS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt"];
+const ROOM_PREFIX = "splattag-kc/v2/";
+const ME = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 const WIN_SCORE = 10, ROUND_SECS = 120, SHOT_GAP = 550, SAFE_MS = 3000, SLIMED_MS = 1600, FLIGHT_MS = 170;
 const BLASTERS = {
   dart:    { name: "Foam darts",     emoji: "🎯", color: "#ff8a1f" },
@@ -462,16 +466,86 @@ function aimAt(px, py) {
   return best;
 }
 
-// ---------------------------------------------------------------- networking (direct device-to-device)
+// ---------------------------------------------------------------- networking (through a public relay)
 function makeCode() {
   const abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   return Array.from({ length: 4 }, () => abc[Math.floor(Math.random() * abc.length)]).join("");
 }
-function send(msg) { if (S.conn && S.conn.open) S.conn.send(msg); }
 
-function hostGame() {
+let client = null, room = "", partner = null, helloTimer = 0, joinTimeout = 0;
+S.linkOpen = false;
+
+function connectRelay(code) {
+  room = ROOM_PREFIX + code;
+  return new Promise((resolve, reject) => {
+    let i = 0;
+    const tryNext = () => {
+      if (i >= RELAYS.length) { reject(new Error("no relay reachable")); return; }
+      const url = RELAYS[i++];
+      const c = mqtt.connect(url, {
+        clientId: "splat-" + ME, clean: true, connectTimeout: 6000, reconnectPeriod: 2000, keepalive: 15,
+        will: { topic: room, payload: JSON.stringify({ t: "bye", from: ME }), qos: 1, retain: false },
+      });
+      let settled = false;
+      const giveUp = setTimeout(() => { if (!settled) { settled = true; c.end(true); tryNext(); } }, 7000);
+      c.on("connect", () => {
+        c.subscribe(room, { qos: 1 });
+        if (settled) return;
+        settled = true; clearTimeout(giveUp); resolve(c);
+      });
+      c.on("message", (_topic, payload) => relayMessage(payload));
+      c.on("error", (e) => (lastErr = "relay: " + (e.message || e)));
+    };
+    tryNext();
+  });
+}
+
+function send(msg) {
+  if (!client || !client.connected) return;
+  if (!partner && msg.t !== "hello" && msg.t !== "bye") return;
+  client.publish(room, JSON.stringify({ ...msg, from: ME, to: msg.to || partner || undefined }), { qos: 1 });
+}
+
+function relayMessage(payload) {
+  let m;
+  try { m = JSON.parse(String(payload)); } catch (e) { return; }
+  if (!m || m.from === ME || (m.to && m.to !== ME)) return;
+  if (m.t === "bye") { if (m.from === partner) partnerLeft(); return; }
+  if (m.t === "full") { if (S.mode === "join") joinFailed("That game already has 2 players."); return; }
+  if (m.t === "hello") {
+    if (S.mode === "host") {
+      if (partner && partner !== m.from) { send({ t: "full", to: m.from }); return; }
+      partner = m.from;
+      send({ t: "hello", name: S.name, blaster: S.blaster, to: m.from });
+    } else {
+      if (partner && partner !== m.from) return;
+      partner = m.from;
+      clearInterval(helloTimer); clearTimeout(joinTimeout);
+    }
+    S.linkOpen = true;
+  }
+  if (m.from !== partner) return;
+  onMsg(m);
+}
+
+function partnerLeft() {
+  partner = null; S.linkOpen = false;
+  if (S.playing) endRound("left");
+  else if (!$("lobby").hidden) {
+    $("lobbyMsg").textContent = S.mode === "host" ? "The other player left. Waiting for someone to join…" : "The host left the game.";
+    $("lobbyPlayers").hidden = true; $("startBtn").disabled = true;
+  }
+}
+
+function joinFailed(text) {
+  leave(); show("joinScreen");
+  $("joinErr").textContent = text; $("joinErr").hidden = false;
+}
+
+async function hostGame() {
   S.mode = "host";
   S.code = makeCode();
+  partner = null; S.linkOpen = false;
   $("lobbyTitle").textContent = "Your game code";
   $("lobbyCode").textContent = S.code;
   $("lobbyCode").hidden = false;
@@ -480,38 +554,43 @@ function hostGame() {
   $("startBtn").hidden = false; $("startBtn").disabled = true;
   show("lobby");
   startCamera();
-  S.peer = new Peer(PEER_PREFIX + S.code, { debug: 1 });
-  S.peer.on("open", () => ($("lobbyMsg").textContent = "Tell the other player to tap Join and type this code."));
-  S.peer.on("connection", (c) => { if (S.conn && S.conn.open) { c.close(); return; } wire(c); });
-  S.peer.on("error", (e) => {
-    console.warn(e);
-    if (e.type === "unavailable-id") { S.peer.destroy(); hostGame(); return; }
-    $("lobbyMsg").innerHTML = '<span class="err">Connection problem.</span> Check the Wi-Fi and try again.';
-  });
+  try {
+    client = await connectRelay(S.code);
+    if (S.mode !== "host") { client.end(true); return; }
+    $("lobbyMsg").textContent = "Tell the other player to tap Join and type this code.";
+  } catch (e) {
+    $("lobbyMsg").innerHTML = '<span class="err">Couldn\'t reach the game server.</span> Check the internet connection and try again.';
+  }
 }
 
-function joinGame(code) {
+async function joinGame(code) {
   S.mode = "join";
   S.code = code;
+  partner = null; S.linkOpen = false;
   $("lobbyTitle").textContent = "Joining game";
   $("lobbyCode").textContent = code;
+  $("lobbyCode").hidden = false;
   $("lobbyMsg").textContent = "Connecting…";
   $("lobbyPlayers").hidden = true;
   $("startBtn").hidden = true;
   show("lobby");
   startCamera();
-  S.peer = new Peer({ debug: 1 });
-  S.peer.on("open", () => wire(S.peer.connect(PEER_PREFIX + code, { reliable: true })));
-  S.peer.on("error", (e) => {
-    console.warn(e);
-    if (e.type === "peer-unavailable") {
-      leave(); show("joinScreen");
-      $("joinErr").textContent = "No game with that code. Check the letters and try again.";
-      $("joinErr").hidden = false;
-      return;
-    }
-    $("lobbyMsg").innerHTML = '<span class="err">Connection problem.</span> Check the Wi-Fi and try again.';
-  });
+  try {
+    client = await connectRelay(code);
+  } catch (e) {
+    joinFailed("Couldn't reach the game server. Check the internet connection and try again.");
+    return;
+  }
+  if (S.mode !== "join") { client.end(true); return; }
+  $("lobbyMsg").textContent = "Looking for the game…";
+  // keep saying hello until the host answers (it might still be connecting)
+  const hello = () => send({ t: "hello", name: S.name, blaster: S.blaster });
+  hello();
+  helloTimer = setInterval(hello, 1500);
+  joinTimeout = setTimeout(() => {
+    clearInterval(helloTimer);
+    joinFailed("No game with that code. Check the letters, and keep the game open on the host's phone.");
+  }, 12000);
 }
 
 // both phones say "ping" every 2 seconds; silence means the link dropped
@@ -524,25 +603,11 @@ function checkLink(now) {
   else if (!quiet && linkLost) { linkLost = false; status("Reconnected!", 1500); }
 }
 
-function wire(c) {
-  S.conn = c;
-  lastHeard = performance.now();
-  c.on("open", () => send({ t: "hello", name: S.name, blaster: S.blaster }));
-  c.on("data", onMsg);
-  c.on("close", () => {
-    S.conn = null;
-    if (S.playing) endRound("left");
-    else if (!$("lobby").hidden) {
-      $("lobbyMsg").textContent = S.mode === "host" ? "The other player left. Waiting for someone to join…" : "The host left the game.";
-      $("lobbyPlayers").hidden = true; $("startBtn").disabled = true;
-    }
-  });
-}
-
 function onMsg(m) {
   if (!m || !m.t) return;
   lastHeard = performance.now();
   if (m.t === "ping") return;
+  if (m.t === "hello") lastHeard = performance.now();
   if (m.t === "hello") {
     S.opp = { name: String(m.name || "Player 2").slice(0, 14), blaster: BLASTERS[m.blaster] ? m.blaster : "dart" };
     $("lp1").textContent = S.name; $("lp2").textContent = S.opp.name;
@@ -563,9 +628,12 @@ function onMsg(m) {
 
 function leave() {
   S.playing = false;
-  try { S.conn && S.conn.close(); } catch (e) {}
-  try { S.peer && S.peer.destroy(); } catch (e) {}
-  S.conn = null; S.peer = null; S.mode = null;
+  clearInterval(helloTimer); clearTimeout(joinTimeout);
+  if (client) {
+    try { if (partner) send({ t: "bye" }); } catch (e) {}
+    const c = client; setTimeout(() => { try { c.end(true); } catch (e) {} }, 300);
+  }
+  client = null; partner = null; S.linkOpen = false; S.mode = null;
   inGameUI(false);
   $("countdown").hidden = true;
   show("home");
@@ -947,7 +1015,7 @@ if (params.get("debug")) {
       `fps ${fps}  detect ${Math.round(detectMs)}ms every ${detectGap}ms  ${delegateUsed || "loading"}`,
       `people ${poses.length}  cam ${cam.videoWidth}x${cam.videoHeight} ${track ? track.readyState : "-"}${track && track.muted ? " MUTED" : ""}`,
       `picture still for ${Math.round(now - camSeen.at)}ms  camera restarts ${camRestarts}`,
-      `link ${S.conn && S.conn.open ? "open" : "-"}  heard ${S.mode === "solo" ? "-" : Math.round((now - lastHeard) / 100) / 10 + "s ago"}`,
+      `link ${S.linkOpen ? "open" : "-"} relay ${client && client.connected ? (client.options.hostname || "on") : "-"}  heard ${S.mode === "solo" ? "-" : Math.round((now - lastHeard) / 100) / 10 + "s ago"}`,
       `voice ${voiceOn ? (voiceBroken ? "off (stalled)" : "on") : "off"}  sound ${soundOn ? "on" : "off"}`,
       lastErr ? `last error: ${lastErr}` : "no errors",
     ].join("\n");
