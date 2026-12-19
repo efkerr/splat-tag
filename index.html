@@ -93,6 +93,17 @@ input.code { font: 40px/1 var(--display); letter-spacing: .25em; text-transform:
 .rules { text-align: left; font-size: 15px; line-height: 1.5; margin: 14px 0 0; padding-left: 20px; }
 .small { font-size: 13px !important; opacity: .7; }
 .err { color: #c8102e; font-weight: 900; }
+/* Splat Hunt: the thing to find, under the clock */
+#target { position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 74px); transform: translateX(-50%); text-align: center;
+  background: rgba(20, 10, 48, .78); border-radius: 20px; padding: 8px 18px 10px; pointer-events: none; min-width: 180px; }
+#target .tl { font: 900 12px/1 var(--body); letter-spacing: .12em; opacity: .8; }
+#target .tn { font: 30px/1.1 var(--display); color: var(--lime); white-space: nowrap; }
+#target .tb { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .2); margin-top: 6px; overflow: hidden; }
+#target .tb i { display: block; height: 100%; width: 100%; background: var(--lime); border-radius: 3px; }
+#skipBtn { position: fixed; left: calc(env(safe-area-inset-left, 0px) + 16px); bottom: calc(env(safe-area-inset-bottom, 0px) + 30px);
+  font: 18px/1 var(--display); padding: 12px 18px; border-radius: 999px; border: 3px solid rgba(255, 255, 255, .7); background: rgba(20, 10, 48, .72); color: #fff; }
+.hunting #status { top: calc(env(safe-area-inset-top, 0px) + 160px); }
+.btn.hunt { background: var(--orange); box-shadow: 0 5px 0 #b35500; }
 #countdown { position: fixed; inset: 0; display: grid; place-items: center; font: 160px/1 var(--display); color: #fff;
   text-shadow: 0 8px 0 rgba(0, 0, 0, .4); pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .btn:active { transform: none; } }
@@ -113,6 +124,8 @@ input.code { font: 40px/1 var(--display); letter-spacing: .25em; text-transform:
 </div>
 <div id="status" hidden></div>
 <div id="blasterTag" hidden></div>
+<div id="target" hidden><div class="tl">SPLAT A</div><div class="tn" id="targetName">☕ CUP</div><div class="tb"><i id="targetBar"></i></div></div>
+<button id="skipBtn" hidden>Skip ↻</button>
 <button id="fire" hidden aria-label="Fire">FIRE</button>
 <div id="toast"></div>
 <pre id="debug" hidden style="position:fixed;left:8px;bottom:8px;margin:0;padding:6px 8px;background:rgba(0,0,0,.7);color:#9f9;font:11px/1.35 ui-monospace,Menlo,monospace;border-radius:8px;pointer-events:none;z-index:9;max-width:70vw;white-space:pre-wrap"></pre>
@@ -140,7 +153,11 @@ input.code { font: 40px/1 var(--display); letter-spacing: .25em; text-transform:
       <button class="btn" id="hostBtn">Start a game</button>
       <button class="btn alt" id="joinBtn">Join a game</button>
     </div>
-    <div class="row" style="margin-top:12px"><button class="btn ghost" id="soloBtn">Practice on my own</button></div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn hunt" id="huntBtn">🔎 Splat Hunt</button>
+      <button class="btn ghost" id="soloBtn">Practice</button>
+    </div>
+    <p class="small" style="margin-top:8px">Splat Hunt: the game picks a random thing in your house. Find it and splat it!</p>
     <p class="small">Walk, don't run. Play in a bright room and stay in your play zone. No sound? Turn off silent mode.</p>
   </div>
 </div>
@@ -166,7 +183,7 @@ input.code { font: 40px/1 var(--display); letter-spacing: .25em; text-transform:
     <div class="bigcode" id="lobbyCode">....</div>
     <p id="lobbyMsg">Waiting for player 2 to join…</p>
     <div class="players" id="lobbyPlayers" hidden><span id="lp1"></span><span class="vs">VS</span><span id="lp2"></span></div>
-    <ul class="rules">
+    <ul class="rules" id="rules">
       <li>Tap <b>FIRE</b> (or anywhere) to blast.</li>
       <li>Hits count on the <b>body</b>. Faces don't count!</li>
       <li>Get splatted and you're safe for 3 seconds. Run and hide!</li>
@@ -195,16 +212,65 @@ input.code { font: 40px/1 var(--display); letter-spacing: .25em; text-transform:
 
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.18.0/dist/mqtt.min.js"></script>
 <script type="module">
-import { PoseLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+import { PoseLandmarker, ObjectDetector, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const OBJ_MODEL = "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite";
 // Free public message relays (MQTT over secure websockets). Phones never connect to each other
 // directly, so it works across Wi-Fi, mobile data, iPhone and Android. Tried in order.
 const RELAYS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt"];
 const ROOM_PREFIX = "splattag-kc/v2/";
 const ME = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 const WIN_SCORE = 10, ROUND_SECS = 120, SHOT_GAP = 550, SAFE_MS = 3000, SLIMED_MS = 1600, FLIGHT_MS = 170;
+const HUNT_SECS = 90, TARGET_SECS = 25;
+// Splat Hunt: things the object finder knows -> [emoji, what we call it, funny reasons to splat it]
+const THINGS = {
+  "cup":          ["☕", "cup",        ["It's been drinking all the juice!", "It thinks it's the cup of the day."]],
+  "bottle":       ["🧴", "bottle",     ["It's been bottling up its feelings!", "It keeps saying it's not a bottle."]],
+  "chair":        ["🪑", "chair",      ["It just sits around all day!", "It's been sitting on the job."]],
+  "couch":        ["🛋️", "couch",      ["It ate the remote again!", "It's being a couch potato."]],
+  "tv":           ["📺", "TV",         ["It's been watching you!", "It won't stop showing commercials."]],
+  "book":         ["📖", "book",       ["It knows too much!", "It's been telling spoilers."]],
+  "potted plant": ["🪴", "plant",      ["It's plotting something leafy!", "It's acting a little shady."]],
+  "bed":          ["🛏️", "bed",        ["It's way too comfy!", "It keeps trying to make you nap."]],
+  "dining table": ["🍽️", "table",      ["It has four legs but never walks!", "It's turning the tables on you."]],
+  "laptop":       ["💻", "laptop",     ["It has too many tabs open!", "It's been playing games without you."]],
+  "cell phone":   ["📱", "phone",      ["It needs a time-out!", "It keeps buzzing for no reason."]],
+  "remote":       ["🕹️", "remote",     ["It's hiding in the couch again!", "It changed the channel on purpose."]],
+  "clock":        ["⏰", "clock",      ["It's always ticking people off!", "It's running out of time!"]],
+  "bowl":         ["🥣", "bowl",       ["It's feeling a bit empty.", "It's ready to roll!"]],
+  "teddy bear":   ["🧸", "teddy bear", ["It's secretly ticklish!", "It's been doing bear stuff."]],
+  "banana":       ["🍌", "banana",     ["It's way too a-peeling!", "It's going bananas!"]],
+  "apple":        ["🍎", "apple",      ["Keep the doctor away!", "It's being a little rotten."]],
+  "orange":       ["🍊", "orange",     ["Orange you glad you found it?", "It's feeling too juicy."]],
+  "refrigerator": ["🧊", "fridge",     ["Is it running? Go catch it!", "It's acting way too cool."]],
+  "microwave":    ["🍿", "microwave",  ["Beep beep beep!", "It's been zapping leftovers."]],
+  "sink":         ["🚰", "sink",       ["Sink or swim!", "It's full of dirty dishes."]],
+  "toilet":       ["🚽", "toilet",     ["Eww! But do it anyway!", "Flush it with slime!"]],
+  "backpack":     ["🎒", "backpack",   ["It's always got your back!", "It's full of crumbs."]],
+  "keyboard":     ["⌨️", "keyboard",   ["Type type type!", "It keeps hitting the wrong keys."]],
+  "mouse":        ["🖱️", "computer mouse", ["Squeak squeak!", "It's been clicking on everything."]],
+  "sports ball":  ["⚽", "ball",       ["It's having a ball!", "GOOOOAL! Wait, wrong game."]],
+  "toothbrush":   ["🪥", "toothbrush", ["Did you brush today?", "It's getting a little bristly."]],
+  "vase":         ["🏺", "vase",       ["It's acting all fancy!", "Don't worry, it's pretend slime."]],
+  "umbrella":     ["☂️", "umbrella",   ["Make it rain slime!", "It's feeling under the weather."]],
+  "wine glass":   ["🥛", "glass",      ["It's half empty. Or half full?", "It thinks it's so classy."]],
+  "spoon":        ["🥄", "spoon",      ["It's been stirring up trouble!", "Spoon! Spoooon!"]],
+  "pizza":        ["🍕", "pizza",      ["Slice it with slime!", "Extra cheese, extra slime!"]],
+  "donut":        ["🍩", "donut",      ["Do-nut let it escape!", "It has a hole in its plan."]],
+  "broccoli":     ["🥦", "broccoli",   ["It's a tiny tree! Splat it!", "It's been bossing the veggies around."]],
+  "carrot":       ["🥕", "carrot",     ["What's up, doc?", "It can see in the dark!"]],
+  "cake":         ["🎂", "cake",       ["Is it someone's birthday?", "Let them eat slime!"]],
+  "suitcase":     ["🧳", "suitcase",   ["It's trying to go on vacation!", "It's all packed up."]],
+};
+// things the finder sees that are never targets (still labelled on screen, for laughs)
+const OTHER_THINGS = { person: ["🙂", "person"], dog: ["🐶", "dog"], cat: ["🐱", "cat"] };
+// things almost every home has: used until the camera has seen what's around
+const STARTERS = ["cup", "bottle", "chair", "couch", "tv", "book", "potted plant", "bed", "dining table", "cell phone",
+  "bowl", "clock", "refrigerator", "sink", "toilet", "remote", "laptop"];
+const thingInfo = (label) => THINGS[label] || OTHER_THINGS[label] || ["👀", label];
+const aOrAn = (w) => (/^[aeiou]/i.test(w) ? "an" : "a");
 const BLASTERS = {
   dart:    { name: "Foam darts",     emoji: "🎯", color: "#ff8a1f" },
   slime:   { name: "Slime",          emoji: "🟢", color: "#7ae243" },
@@ -223,7 +289,9 @@ const S = {
   my: 0, their: 0, playing: false, endAt: 0,
   safeUntil: 0, slimedUntil: 0, lastShot: 0, shotId: 0,
   camReady: false, rematchWanted: false,
+  hunt: { target: null, targetEnd: 0, recent: [], seen: {}, lastSkip: 0, best: 0 },
 };
+try { S.hunt.best = Number(localStorage.getItem("splattag-hunt-best")) || 0; } catch (e) {}
 
 // ---------------------------------------------------------------- remembered settings
 try {
@@ -250,7 +318,20 @@ document.querySelectorAll(".blaster").forEach((b) => {
 // ---------------------------------------------------------------- screens
 const screens = ["home", "joinScreen", "lobby", "endScreen"];
 function show(id) { screens.forEach((s) => ($(s).hidden = s !== id)); }
-function inGameUI(on) { ["hud", "fire", "blasterTag"].forEach((id) => ($(id).hidden = !on)); }
+function inGameUI(on) {
+  const hunt = S.mode === "hunt";
+  ["hud", "fire"].forEach((id) => ($(id).hidden = !on));
+  $("blasterTag").hidden = !on || hunt;
+  $("target").hidden = !on || !hunt;
+  $("skipBtn").hidden = !on || !hunt;
+  document.body.classList.toggle("hunting", hunt);
+}
+const RULES_TAG = $("rules").innerHTML;
+const RULES_HUNT = `<li>The game picks a <b>random thing</b> in your house. Find it!</li>
+  <li>Point the circle at it and tap <b>FIRE</b>. It turns green when it's the right thing.</li>
+  <li>You get <b>25 seconds</b> per thing. Stuck? Tap <b>Skip</b>.</li>
+  <li>Splat as many as you can in <b>90 seconds</b>!</li>`;
+function setRules(hunt) { $("rules").innerHTML = hunt ? RULES_HUNT : RULES_TAG; }
 let toastTimer = 0;
 function toast(text, color = "#fff", ms = 1100) {
   const t = $("toast");
@@ -285,11 +366,20 @@ $("joinGo").onclick = () => {
 };
 $("codeIn").addEventListener("keydown", (e) => { if (e.key === "Enter") $("joinGo").click(); });
 $("soloBtn").onclick = () => { readSetup(); soloGame(); };
+$("huntBtn").onclick = () => { readSetup(); huntGame(); };
+$("skipBtn").addEventListener("pointerdown", (e) => {
+  e.preventDefault(); e.stopPropagation();
+  const now = performance.now();
+  if (!S.playing || !S.hunt.target || now - S.hunt.lastSkip < 1500) return;
+  S.hunt.lastSkip = now;
+  sfx.beep(330);
+  newTarget();
+});
 $("lobbyBack").onclick = () => leave();
 $("endHome").onclick = () => leave();
-$("startBtn").onclick = () => { if (S.mode !== "solo") send({ t: "start" }); beginCountdown(); };
+$("startBtn").onclick = () => { if (S.mode === "host" || S.mode === "join") send({ t: "start" }); beginCountdown(); };
 $("againBtn").onclick = () => {
-  if (S.mode === "solo") { beginCountdown(); return; }
+  if (S.mode === "solo" || S.mode === "hunt") { beginCountdown(); return; }
   if (S.mode === "host") { send({ t: "start" }); beginCountdown(); return; }
   send({ t: "again" }); $("againMsg").textContent = "Waiting for the other player to start…"; $("againMsg").hidden = false; $("againBtn").disabled = true;
 };
@@ -310,10 +400,12 @@ function srcSize() {
 }
 
 async function startCamera() {
-  if (S.camReady) return true;
+  const hunt = S.mode === "hunt";
+  if (!S.camReady) {
   $("camMsg").textContent = "Starting the camera…";
   try {
     if (TEST_IMAGE) {
+      if (/^https?:/.test(TEST_IMAGE)) still.crossOrigin = "anonymous";
       still.src = TEST_IMAGE; still.hidden = false; cam.hidden = true;
       await still.decode();
     } else {
@@ -324,6 +416,13 @@ async function startCamera() {
     console.warn(e);
     $("camMsg").innerHTML = '<span class="err">Camera blocked.</span> Allow camera access for this site, then try again.';
     return false;
+  }
+  }
+  if (hunt) {
+    $("camMsg").textContent = "Loading the object finder…";
+    await loadObjects();
+    $("camMsg").textContent = objDetector ? "Camera and object finder ready!" : "Object finder failed to load. Check the internet connection.";
+    return !!objDetector;
   }
   $("camMsg").textContent = "Loading the body detector…";
   await loadDetector();
@@ -366,9 +465,11 @@ async function checkCamera(now) {
 cam.addEventListener("pause", () => { if (S.camReady && !TEST_IMAGE) cam.play().catch(() => {}); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") camSeen.at = performance.now() - 1300; });
 
+let filesPromise = null;
+const visionFiles = () => (filesPromise ||= FilesetResolver.forVisionTasks(WASM));
 function loadDetector() {
   if (!detectorPromise) detectorPromise = (async () => {
-    const files = await FilesetResolver.forVisionTasks(WASM);
+    const files = await visionFiles();
     // iPhones/iPads are steadier on the CPU path; everything else tries the GPU first
     for (const delegate of IS_IOS ? ["CPU", "GPU"] : ["GPU", "CPU"]) {
       try {
@@ -384,6 +485,67 @@ function loadDetector() {
     }
   })();
   return detectorPromise;
+}
+
+// Splat Hunt: an object finder that knows ~80 everyday things (cups, chairs, TVs, plants…)
+let objDetector = null, objPromise = null, objects = [];
+function loadObjects() {
+  if (!objPromise) objPromise = (async () => {
+    const files = await visionFiles();
+    for (const delegate of IS_IOS ? ["CPU", "GPU"] : ["GPU", "CPU"]) {
+      try {
+        objDetector = await ObjectDetector.createFromOptions(files, {
+          baseOptions: { modelAssetPath: OBJ_MODEL, delegate }, runningMode: "VIDEO", scoreThreshold: 0.3, maxResults: 12,
+        });
+        delegateUsed = delegate;
+        console.log("object finder ready on", delegate);
+        return;
+      } catch (e) { console.warn("object finder failed on", delegate, e); }
+    }
+  })();
+  return objPromise;
+}
+
+function detectObjects() {
+  if (!objDetector || !S.camReady) return;
+  const [sw, sh] = srcSize();
+  if (!sw) return;
+  const t0 = performance.now();
+  const ts = Math.max(lastTs + 1, Math.round(t0));
+  lastTs = ts;
+  try {
+    // the finder works on a 320px square internally, so a 480px copy loses nothing
+    const k = Math.min(1, 480 / Math.max(sw, sh)), w = Math.round(sw * k), h = Math.round(sh * k);
+    if (small.width !== w || small.height !== h) { small.width = w; small.height = h; }
+    smallCtx.drawImage(source(), 0, 0, w, h);
+    const r = objDetector.detectForVideo(small, ts);
+    objects = (r.detections || []).map((d) => {
+      const b = d.boundingBox, c = d.categories[0] || {};
+      return { label: c.categoryName, score: c.score, nx: b.originX / w, ny: b.originY / h, nw: b.width / w, nh: b.height / h };
+    }).filter((o) => o.label);
+    for (const o of objects) S.hunt.seen[o.label] = t0;
+  } catch (e) { console.warn(e); lastErr = "objects: " + (e.message || e); }
+  lastDetect = performance.now();
+  const took = lastDetect - t0;
+  detectMs = detectMs * 0.8 + took * 0.2;
+  if (took > 700 && ++slowStrikes >= 2) { detectGap = Math.min(400, detectGap * 2); slowStrikes = 0; }
+}
+function detectAny() { if (S.mode === "hunt") detectObjects(); else detectNow(); }
+
+// screen rectangle of a found object
+function boxOnScreen(o, m = cover()) { return { x: m.ox + o.nx * m.dw, y: m.oy + o.ny * m.dh, w: o.nw * m.dw, h: o.nh * m.dh }; }
+// the object under the crosshair (the target wins if boxes overlap, then the smallest box)
+function objAt(px, py) {
+  const m = cover();
+  let best = null, bestScore = Infinity;
+  for (const o of objects) {
+    const b = boxOnScreen(o, m);
+    const pad = Math.max(S.bigZone ? 30 : 16, Math.min(b.w, b.h) * (S.bigZone ? 0.25 : 0.1));
+    if (px < b.x - pad || px > b.x + b.w + pad || py < b.y - pad || py > b.y + b.h + pad) continue;
+    const rank = (o.label === S.hunt.target ? 0 : 1e9) + b.w * b.h;
+    if (rank < bestScore) { bestScore = rank; best = { ...o, box: b }; }
+  }
+  return best;
 }
 
 function detectNow() {
@@ -543,7 +705,7 @@ function joinFailed(text) {
 }
 
 async function hostGame() {
-  S.mode = "host";
+  S.mode = "host"; setRules(false);
   S.code = makeCode();
   partner = null; S.linkOpen = false;
   $("lobbyTitle").textContent = "Your game code";
@@ -564,7 +726,7 @@ async function hostGame() {
 }
 
 async function joinGame(code) {
-  S.mode = "join";
+  S.mode = "join"; setRules(false);
   S.code = code;
   partner = null; S.linkOpen = false;
   $("lobbyTitle").textContent = "Joining game";
@@ -597,7 +759,7 @@ async function joinGame(code) {
 let lastHeard = 0, linkLost = false;
 setInterval(() => send({ t: "ping" }), 2000);
 function checkLink(now) {
-  if (!S.playing || S.mode === "solo") return;
+  if (!S.playing || (S.mode !== "host" && S.mode !== "join")) return;
   const quiet = now - lastHeard > 7000;
   if (quiet && !linkLost) { linkLost = true; status(`Lost touch with ${S.opp.name}… keep the game open on both phones`, 0); }
   else if (!quiet && linkLost) { linkLost = false; status("Reconnected!", 1500); }
@@ -641,7 +803,7 @@ function leave() {
 
 // ---------------------------------------------------------------- game flow
 function soloGame() {
-  S.mode = "solo";
+  S.mode = "solo"; setRules(false);
   S.opp = { name: "Practice", blaster: S.blaster };
   $("lobbyTitle").textContent = "Practice";
   $("lobbyCode").hidden = true;
@@ -652,6 +814,51 @@ function soloGame() {
   startCamera().then((ok) => ($("startBtn").disabled = !ok));
 }
 
+function huntGame() {
+  S.mode = "hunt"; setRules(true);
+  S.opp = { name: "Hunt", blaster: S.blaster };
+  $("lobbyTitle").textContent = "🔎 Splat Hunt";
+  $("lobbyCode").hidden = true;
+  $("lobbyMsg").textContent = S.hunt.best ? `Your best: ${S.hunt.best} things splatted. Can you beat it?` : "How many things can you splat in 90 seconds?";
+  $("lobbyPlayers").hidden = true;
+  $("startBtn").hidden = false; $("startBtn").disabled = true;
+  show("lobby");
+  startCamera().then((ok) => ($("startBtn").disabled = !ok));
+}
+
+// pick something new to find: usually something the camera has already spotted, so it's findable
+function newTarget() {
+  const h = S.hunt, now = performance.now();
+  const avoid = new Set([h.target, ...h.recent]);
+  const seen = Object.keys(h.seen).filter((l) => THINGS[l] && !avoid.has(l) && now - h.seen[l] < 60000);
+  const pool = seen.length && Math.random() < 0.7 ? seen : STARTERS.filter((l) => !avoid.has(l));
+  const label = pick(pool.length ? pool : STARTERS);
+  if (h.target) h.recent = [h.target, ...h.recent].slice(0, 3);
+  h.target = label; h.targetEnd = now + TARGET_SECS * 1000;
+  const [emoji, name, lines] = THINGS[label];
+  $("target").querySelector(".tl").textContent = `SPLAT ${aOrAn(name).toUpperCase()}`;
+  $("targetName").textContent = `${emoji} ${name.toUpperCase()}`;
+  toast(`Find ${aOrAn(name)} ${name}!`, "#7ae243", 1400);
+  sfx.beep(660); sfx.beep(880);
+  say(`Splat ${aOrAn(name)} ${name}! ${pick(lines)}`);
+}
+
+function huntTick(now) {
+  const h = S.hunt;
+  if (!h.target) return;
+  const left = h.targetEnd - now;
+  $("targetBar").style.width = `${Math.max(0, (left / (TARGET_SECS * 1000)) * 100)}%`;
+  $("targetBar").style.background = left < 7000 ? "#ffd447" : "";
+  if (left <= 0) {
+    const name = THINGS[h.target][1];
+    toast(`Too slow! The ${name} got away!`, "#ffd447", 1400);
+    sfx.nope();
+    say(`The ${name} got away!`);
+    h.target = null;
+    setTimeout(() => S.playing && S.mode === "hunt" && newTarget(), 1300);
+  }
+}
+
 let countdownTimer = 0;
 async function beginCountdown() {
   if (!S.camReady) { const ok = await startCamera(); if (!ok) return; }
@@ -659,14 +866,17 @@ async function beginCountdown() {
   $("endScreen").hidden = true; $("againMsg").hidden = true; $("againBtn").disabled = false;
   S.my = 0; S.their = 0; S.safeUntil = 0; S.slimedUntil = 0; S.playing = false;
   lastHeard = performance.now(); linkLost = false;
-  splats.length = 0; shots.length = 0; stuck.length = 0;
+  splats.length = 0; shots.length = 0; stuck.length = 0; googly.length = 0;
+  S.hunt.target = null; S.hunt.recent = [];
+  const hunt = S.mode === "hunt", roundSecs = hunt ? HUNT_SECS : ROUND_SECS;
   $("myName").textContent = S.name;
-  $("theirName").textContent = S.mode === "solo" ? "Time" : S.opp.name;
-  $("theirScore").style.visibility = S.mode === "solo" ? "hidden" : "visible";
+  $("myName").textContent = hunt ? "Splatted" : S.name;
+  $("theirName").textContent = S.opp.name;
+  $("theirScore").style.visibility = S.mode === "solo" || hunt ? "hidden" : "visible";
   $("blasterTag").textContent = `${BLASTERS[S.blaster].emoji} ${BLASTERS[S.blaster].name}`;
   updateScores();
   inGameUI(true);
-  $("clock").textContent = fmt(ROUND_SECS);
+  $("clock").textContent = fmt(roundSecs);
   let n = 3;
   const cd = $("countdown");
   cd.hidden = false; cd.textContent = n; sfx.beep(520);
@@ -674,7 +884,10 @@ async function beginCountdown() {
   countdownTimer = setInterval(() => {
     n--;
     if (n > 0) { cd.textContent = n; sfx.beep(520); }
-    else if (n === 0) { cd.textContent = "GO!"; sfx.whistle(); say("Go!"); S.playing = true; S.endAt = performance.now() + ROUND_SECS * 1000; }
+    else if (n === 0) {
+      cd.textContent = "GO!"; sfx.whistle(); S.playing = true; S.endAt = performance.now() + roundSecs * 1000;
+      if (hunt) newTarget(); else say("Go!");
+    }
     else { cd.hidden = true; clearInterval(countdownTimer); }
   }, 900);
 }
@@ -704,7 +917,14 @@ function endRound(reason) {
   S.playing = false;
   inGameUI(false);
   let title, line;
-  if (S.mode === "solo") { title = "Practice over!"; line = `You splatted ${S.my} time${S.my === 1 ? "" : "s"}.`; }
+  if (S.mode === "hunt") {
+    const best = S.my > S.hunt.best;
+    if (best) { S.hunt.best = S.my; try { localStorage.setItem("splattag-hunt-best", S.my); } catch (e) {} }
+    title = best && S.my ? "NEW RECORD!" : "Hunt over!";
+    line = `You splatted ${S.my} thing${S.my === 1 ? "" : "s"}!` + (best || !S.hunt.best ? "" : ` Your best is ${S.hunt.best}.`);
+    S.hunt.target = null;
+  }
+  else if (S.mode === "solo") { title = "Practice over!"; line = `You splatted ${S.my} time${S.my === 1 ? "" : "s"}.`; }
   else if (reason === "left") { title = "Game over"; line = `${S.opp.name} left the game. Final score ${S.my} to ${S.their}.`; }
   else if (S.my > S.their) { title = "YOU WIN!"; line = `${S.name} ${S.my}, ${S.opp.name} ${S.their}. What a splat-tastic game!`; }
   else if (S.their > S.my) { title = `${S.opp.name} wins!`; line = `${S.opp.name} ${S.their}, ${S.name} ${S.my}. Rematch?`; }
@@ -714,7 +934,7 @@ function endRound(reason) {
   $("againBtn").hidden = reason === "left";
   $("againMsg").hidden = true; $("againBtn").disabled = false;
   show("endScreen");
-  if (S.my > S.their || S.mode === "solo") { sfx.win(); say(S.mode === "solo" ? `${S.my} splats!` : "You win!"); }
+  if (S.my > S.their || S.mode === "solo" || S.mode === "hunt") { sfx.win(); say(S.mode === "hunt" ? `${S.my} things splatted!` : S.mode === "solo" ? `${S.my} splats!` : "You win!"); }
   else if (S.their > S.my) { sfx.lose(); say(`${S.opp.name} wins!`); }
   else { sfx.win(); say("It's a tie!"); }
 }
@@ -728,8 +948,9 @@ function fire() {
   if (now < S.slimedUntil) { toast("You're slimed! Wipe it off…", "#fff", 700); return; }
   if (now - S.lastShot < SHOT_GAP) return;
   S.lastShot = now;
-  if (now - lastDetect > 150) detectNow();
+  if (now - lastDetect > 150) detectAny();
   const a = aimPoint();
+  if (S.mode === "hunt") { fireAtThing(a, now); return; }
   const hit = aimAt(a.x, a.y);
   sfx.fire(S.blaster);
   shots.push({ t: now, kind: S.blaster, x: a.x, y: a.y });
@@ -740,6 +961,35 @@ function fire() {
     burst(a.x, a.y, S.blaster, true);
     if (S.mode === "solo") { S.my++; scored(); return; }
     send({ t: "hit", id: ++S.shotId, blaster: S.blaster });
+  }, FLIGHT_MS);
+}
+
+function fireAtThing(a, now) {
+  const o = objAt(a.x, a.y), target = S.hunt.target;
+  sfx.fire(S.blaster);
+  shots.push({ t: now, kind: S.blaster, x: a.x, y: a.y });
+  setTimeout(() => {
+    if (!S.playing) return;
+    if (!o) { burst(a.x, a.y, S.blaster, false); toast("Missed!", "#fff", 600); return; }
+    const [, name] = thingInfo(o.label);
+    if (!target || o.label !== target) {
+      burst(a.x, a.y, S.blaster, false);
+      if (!target) return;
+      const want = THINGS[target][1];
+      toast(o.label === "person" ? `That's a person! Find ${aOrAn(want)} ${want}!` : `That's ${aOrAn(name)} ${name}, silly! Find ${aOrAn(want)} ${want}!`, "#ffd447", 1400);
+      sfx.nope();
+      say(o.label === "person" ? "Hey! No people in this game!" : `That's ${aOrAn(name)} ${name}, silly!`);
+      return;
+    }
+    burst(a.x, a.y, S.blaster, true);
+    googly.push({ o, t: performance.now(), kind: S.blaster, seed: Math.random() });
+    S.my++;
+    S.hunt.target = null;
+    updateScores();
+    toast(`SPLAT! ${name.toUpperCase()}! +1`, BLASTERS[S.blaster].color, 1300);
+    sfx.splat();
+    say(pick([`Splatted the ${name}!`, `The ${name} never saw it coming!`, `Ka-splat! Bye bye ${name}!`, `Right in the ${name}!`]));
+    setTimeout(() => S.playing && S.mode === "hunt" && newTarget(), 1500);
   }, FLIGHT_MS);
 }
 
@@ -763,7 +1013,7 @@ $("fire").addEventListener("pointerup", () => $("fire").classList.remove("down")
 $("stage").addEventListener("pointerdown", () => fire());
 
 // ---------------------------------------------------------------- effects
-const shots = [], splats = [], stuck = [];
+const shots = [], splats = [], stuck = [], googly = [];
 let dpr = 1;
 function resize() {
   dpr = Math.min(devicePixelRatio || 1, 2);
@@ -842,6 +1092,75 @@ function drawStuck(o, now) {
   ctx.globalAlpha = 1;
 }
 
+// everything the object finder sees gets a little name tag; the thing you're hunting glows green
+function drawThings(now, m) {
+  ctx.font = `800 13px Nunito, sans-serif`; ctx.textAlign = "left";
+  for (const o of objects) {
+    const b = boxOnScreen(o, m), isT = o.label === S.hunt.target;
+    ctx.lineWidth = isT ? 4 : 2;
+    ctx.strokeStyle = isT ? `rgba(122,226,67,${0.65 + 0.35 * Math.sin(now / 110)})` : "rgba(255,255,255,.4)";
+    ctx.setLineDash(isT ? [] : [7, 6]);
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    ctx.setLineDash([]);
+    const [emoji, name] = thingInfo(o.label), label = `${emoji} ${name}`;
+    const tw = ctx.measureText(label).width + 14, ty = Math.max(b.y - 24, 4);
+    ctx.fillStyle = isT ? "rgba(122,226,67,.92)" : "rgba(20,10,48,.7)";
+    ctx.fillRect(b.x, ty, tw, 21);
+    ctx.fillStyle = isT ? "#1d1340" : "#fff";
+    ctx.fillText(label, b.x + 7, ty + 15);
+  }
+}
+
+// a splatted thing gets slime and googly eyes, and they follow it around for a few seconds
+function drawGoogly(g, now, m) {
+  const age = now - g.t, life = 3200;
+  let near = null, nd = 0.25;
+  for (const o of objects) {
+    if (o.label !== g.o.label) continue;
+    const d = Math.hypot(o.nx + o.nw / 2 - (g.o.nx + g.o.nw / 2), o.ny + o.nh / 2 - (g.o.ny + g.o.nh / 2));
+    if (d < nd) { nd = d; near = o; }
+  }
+  if (near) g.o = near;
+  const b = boxOnScreen(g.o, m), k = Math.min(1, age / 150);
+  ctx.globalAlpha = Math.max(0, Math.min(1, (life - age) / 400));
+  const r = Math.max(12, Math.min(46, Math.min(b.w, b.h) * 0.17)) * k;
+  const cx = b.x + b.w / 2, cy = b.y + b.h * 0.42;
+  const slime = g.kind === "slime" ? "rgba(122,226,67,.9)" : g.kind === "balloon" ? "rgba(76,194,255,.8)" : "rgba(255,138,31,.9)";
+  blob(cx, cy + r * 0.9, r * 2.1, slime, g.seed);
+  ctx.fillStyle = slime; ctx.fillRect(cx + r * 0.6, cy + r * 1.6, r * 0.35, Math.min(r * 2.5, age * 0.05));
+  for (const side of [-1, 1]) {
+    const ex = cx + side * r * 1.15, ey = cy;
+    ctx.fillStyle = "#fff"; ctx.strokeStyle = "#1d1340"; ctx.lineWidth = Math.max(2, r * 0.12);
+    ctx.beginPath(); ctx.arc(ex, ey, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    const wob = now / 120 + side * 1.7 + g.seed * 6;
+    ctx.fillStyle = "#1d1340";
+    ctx.beginPath(); ctx.arc(ex + Math.cos(wob) * r * 0.38, ey + Math.abs(Math.sin(wob)) * r * 0.38, r * 0.5, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  return age < life;
+}
+
+function drawHuntCrosshair(now) {
+  const a = aimPoint(), o = S.playing ? objAt(a.x, a.y) : null;
+  const isT = o && o.label === S.hunt.target;
+  const color = isT ? "#7ae243" : o ? "#ffd447" : "rgba(255,255,255,.9)";
+  const r = isT ? 30 + Math.sin(now / 90) * 3 : 34;
+  ctx.strokeStyle = "rgba(0,0,0,.45)"; ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.arc(a.x, a.y, r, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = color; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(a.x, a.y, r, 0, Math.PI * 2); ctx.stroke();
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    ctx.beginPath(); ctx.moveTo(a.x + dx * (r - 10), a.y + dy * (r - 10)); ctx.lineTo(a.x + dx * (r + 12), a.y + dy * (r + 12)); ctx.stroke();
+  }
+  ctx.fillStyle = color; ctx.beginPath(); ctx.arc(a.x, a.y, 3.5, 0, Math.PI * 2); ctx.fill();
+  if (o) {
+    ctx.font = `20px "Lilita One", sans-serif`; ctx.textAlign = "center";
+    ctx.lineWidth = 5; ctx.strokeStyle = "rgba(0,0,0,.55)";
+    const label = isT ? "LOCKED!" : `${thingInfo(o.label)[1]}?`;
+    ctx.strokeText(label, a.x, a.y + r + 34); ctx.fillText(label, a.x, a.y + r + 34);
+  }
+}
+
 function drawCrosshair(now) {
   const a = aimPoint();
   const res = S.playing ? aimAt(a.x, a.y) : null;
@@ -875,8 +1194,10 @@ function frame() {
 function drawFrame() {
   const now = performance.now();
   checkCamera(now);
-  if (S.camReady && landmarker && now - lastDetect > Math.max(detectGap, detectMs * 1.6)) detectNow();
+  const hunt = S.mode === "hunt";
+  if (S.camReady && (hunt ? objDetector : landmarker) && now - lastDetect > Math.max(detectGap, detectMs * 1.6)) detectAny();
   checkLink(now);
+  if (S.playing && hunt) huntTick(now);
   if (S.playing) {
     const left = (S.endAt - now) / 1000;
     $("clock").textContent = fmt(Math.ceil(Math.max(0, left)));
@@ -885,7 +1206,12 @@ function drawFrame() {
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, innerWidth, innerHeight);
-  if (S.playing || !$("countdown").hidden) drawCrosshair(now);
+  if (hunt) {
+    const m = cover();
+    if (S.playing || !$("countdown").hidden) drawThings(now, m);
+    for (let i = googly.length - 1; i >= 0; i--) if (!drawGoogly(googly[i], now, m)) googly.splice(i, 1);
+    if (S.playing || !$("countdown").hidden) drawHuntCrosshair(now);
+  } else if (S.playing || !$("countdown").hidden) drawCrosshair(now);
   // flying shots
   for (let i = shots.length - 1; i >= 0; i--) {
     const s = shots[i], k = (now - s.t) / FLIGHT_MS;
@@ -1013,7 +1339,7 @@ if (params.get("debug")) {
     const track = cam.srcObject && cam.srcObject.getVideoTracks()[0];
     box.textContent = [
       `fps ${fps}  detect ${Math.round(detectMs)}ms every ${detectGap}ms  ${delegateUsed || "loading"}`,
-      `people ${poses.length}  cam ${cam.videoWidth}x${cam.videoHeight} ${track ? track.readyState : "-"}${track && track.muted ? " MUTED" : ""}`,
+      `people ${poses.length}  things ${objects.map((o) => o.label).join(", ") || "-"}  cam ${cam.videoWidth}x${cam.videoHeight} ${track ? track.readyState : "-"}${track && track.muted ? " MUTED" : ""}`,
       `picture still for ${Math.round(now - camSeen.at)}ms  camera restarts ${camRestarts}`,
       `link ${S.linkOpen ? "open" : "-"} relay ${client && client.connected ? (client.options.hostname || "on") : "-"}  heard ${S.mode === "solo" ? "-" : Math.round((now - lastHeard) / 100) / 10 + "s ago"}`,
       `voice ${voiceOn ? (voiceBroken ? "off (stalled)" : "on") : "off"}  sound ${soundOn ? "on" : "off"}`,
@@ -1023,7 +1349,7 @@ if (params.get("debug")) {
 }
 
 // dev hook for automated checks (only when testing with a still image)
-if (TEST_IMAGE) window.__splat = { S, aimAt, detectNow, gotHit, get poses() { return poses; }, get landmarker() { return landmarker; }, startCamera, cover };
+if (TEST_IMAGE) window.__splat = { S, aimAt, objAt, detectObjects, newTarget, fire, get objects() { return objects; }, detectNow, gotHit, get poses() { return poses; }, get landmarker() { return landmarker; }, startCamera, cover };
 </script>
 </body>
 </html>
